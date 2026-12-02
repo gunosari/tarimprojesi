@@ -220,7 +220,19 @@ KESİN KURALLAR:
 - Türkiye birincisi olunan ürünleri güçlü yön olarak öne çıkar.
 - Sade, resmi ama akıcı Türkçe. Her öneri 1–2 cümle ve hangi ürün/sinyale dayandığı belli olsun.
 
-ÇIKTI: Cevabını yalnızca kart_yorumu aracını çağırarak ver. genel: 4–5 cümle; bakanlik, il_mudurlugu, uretici: her biri 1–2 öneri.`;
+ÇIKTI BİÇİMİ (başka hiçbir şey yazma, Markdown kullanma):
+[GENEL]
+4–5 cümlelik genel değerlendirme, tek paragraf.
+[BAKANLIK]
+- öneri
+- öneri
+[IL_MUDURLUGU]
+- öneri
+- öneri
+[URETICI]
+- öneri
+- öneri
+Her bölümde 1–2 öneri; her öneri ayrı satırda ve "- " ile başlar.`;
 
 // Güvenlik ağı: yıl dışında rakam içeren cümleyi at (model kurala uymazsa uydurma sayı karta girmesin)
 function rakamTemizle(s) {
@@ -235,36 +247,75 @@ export function yorumTemizle(j) {
   return out.genel || out.bakanlik.length || out.il_mudurlugu.length || out.uretici.length ? out : null;
 }
 
-// Yapılandırılmış çıktı: model cevabı araç girdisi olarak verir (JSON tırnak/kaçış hatası olmaz)
-const YORUM_ARAC = {
-  name: 'kart_yorumu',
-  description: 'İl karar kartının değerlendirme ve öneri metni.',
-  input_schema: {
-    type: 'object',
-    properties: {
-      genel: { type: 'string', description: '4–5 cümlelik genel değerlendirme' },
-      bakanlik: { type: 'array', items: { type: 'string' }, description: 'Bakanlık / politika yapıcı için 1–2 öneri' },
-      il_mudurlugu: { type: 'array', items: { type: 'string' }, description: 'İl Müdürlüğü / kalkınma ajansı için 1–2 öneri' },
-      uretici: { type: 'array', items: { type: 'string' }, description: 'Üretici / yatırımcı için 1–2 öneri' }
-    },
-    required: ['genel', 'bakanlik', 'il_mudurlugu', 'uretici']
-  }
-};
+// AKIŞ: Claude'un metni geldikçe satır/cümle bazında ayrıştırılır.
+// Her TAMAMLANMIŞ cümle rakam süzgecinden geçip hemen gönderilir (yarım cümle gönderilmez).
+const BOLUM = { GENEL: 'genel', BAKANLIK: 'bakanlik', IL_MUDURLUGU: 'il_mudurlugu', 'İL_MÜDÜRLÜĞÜ': 'il_mudurlugu', URETICI: 'uretici', 'ÜRETİCİ': 'uretici' };
+const ETIKET = /^\W*\[?\s*(GENEL|BAKANLIK|IL_MUDURLUGU|İL_MÜDÜRLÜĞÜ|URETICI|ÜRETİCİ)\s*\]?\W*$/i;
+const MADDE_BASI = /^\s*(?:[-*•–]|\d+[.)])\s+/;
 
-// Dönüş: { yorum } ya da { neden } — neden kartta gösterilir, teşhisi kolaylaştırır
-async function yorumUret(kart) {
-  const resp = await anthropic.messages.create({
-    model: MODEL, max_tokens: MAX_TOKENS, system: YORUM_SYS,
-    tools: [YORUM_ARAC], tool_choice: { type: 'auto' },   // 'auto': düşünme açık modellerle de uyumlu
+export function yorumAyristirici(emit) {
+  const yorum = { genel: '', bakanlik: [], il_mudurlugu: [], uretici: [] };
+  let bolum = null, madde = -1, satir = '', cumle = '', basladi = false;
+  const gonder = (c) => {                       // tamamlanmış cümleyi süz ve yay
+    let t = c.trim(); if (!t || !bolum) return;
+    if (!/[.!?…]$/.test(t)) t += '.';
+    t = rakamTemizle(t); if (!t) return;
+    if (bolum === 'genel') { yorum.genel += (yorum.genel ? ' ' : '') + t; emit({ bolum, madde: 0, metin: t }); }
+    else if (madde >= 0 && madde < 2) {
+      yorum[bolum][madde] = (yorum[bolum][madde] ? yorum[bolum][madde] + ' ' : '') + t;
+      emit({ bolum, madde, metin: t });
+    }
+  };
+  const etiketOlabilir = (x) => x.length <= 24 && /^[\s*#\[]*[A-Za-zİÜÇŞĞÖıüçşğö_]*\]?[\s*#:]*$/.test(x);
+  const maddeOlabilir = (x) => /^\s*([-*•–]|\d+[.)]?)?\s*$/.test(x);
+  const icerikBasla = (x) => {                  // satırın içerik olduğu kesinleşti
+    basladi = true;
+    if (bolum && bolum !== 'genel') madde++;   // öneri bölümlerinde her satır yeni madde
+    cumle = x.replace(MADDE_BASI, '');
+  };
+  const cumleKontrol = () => { const m = cumle.match(/^([\s\S]*?[.!?…])\s$/); if (m) { gonder(m[1]); cumle = ''; } };
+  return {
+    yorum,
+    ekle(parca) {
+      for (const ch of parca) {
+        if (ch === '\n') {
+          if (!basladi) {
+            const m = satir.match(ETIKET);
+            if (m) { bolum = BOLUM[m[1].toLocaleUpperCase('tr')] || BOLUM[m[1].toUpperCase()] || null; madde = -1; }
+            else if (satir.trim()) { icerikBasla(satir); }
+          }
+          if (cumle.trim()) gonder(cumle);
+          satir = ''; cumle = ''; basladi = false; continue;
+        }
+        if (!basladi) {
+          satir += ch;
+          if (etiketOlabilir(satir) || maddeOlabilir(satir)) continue;   // henüz karar verilemez
+          icerikBasla(satir); cumleKontrol(); continue;
+        }
+        cumle += ch; cumleKontrol();
+      }
+    },
+    bitir() { this.ekle('\n'); }
+  };
+}
+
+// Claude'dan akışla yorum üretir; her cümle emit ile dışarı verilir. Dönüş: { yorum } ya da { neden }
+async function yorumUret(kart, emit = () => {}) {
+  const stream = await anthropic.messages.create({
+    model: MODEL, max_tokens: MAX_TOKENS, system: YORUM_SYS, stream: true,
     messages: [{ role: 'user', content: ozetMaddeler(kart) }]
   });
-  const arac = (resp.content || []).find(b => b.type === 'tool_use' && b.name === 'kart_yorumu');
-  const ham = arac ? arac.input : jsonAl(metin(resp));          // araç çağrılmadıysa metindeki JSON'a düş
-  const yorum = yorumTemizle(ham);
-  if (yorum) return { yorum };
-  const neden = resp.stop_reason === 'max_tokens' ? 'cevap uzunluk sınırında kesildi'
-    : !ham ? 'model beklenen biçimde cevap vermedi' : 'metin rakam süzgecinden geçemedi';
-  console.error('Yorum boş:', neden, resp.stop_reason, JSON.stringify(resp.content).slice(0, 800));
+  const ay = yorumAyristirici(emit);
+  let stop = null;
+  for await (const ev of stream) {
+    if (ev.type === 'message_delta') stop = ev.delta?.stop_reason ?? stop;
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') ay.ekle(ev.delta.text);
+  }
+  ay.bitir();
+  const yorum = yorumTemizle(ay.yorum);
+  if (yorum) return { yorum, kesik: stop === 'max_tokens' };
+  const neden = stop === 'max_tokens' ? 'cevap uzunluk sınırında kesildi' : 'model beklenen biçimde cevap vermedi';
+  console.error('Yorum boş:', neden, stop);
   return { neden };
 }
 
@@ -301,8 +352,26 @@ export default async function handler(req, res) {
 
     const ck = il + '|' + kart.yil;
     const c = yorumCache.get(ck);
-    if (c && Date.now() - c.t < TTL) return res.status(200).json({ success: true, kart, yorum: c.y, cached: true });
+    const onbellek = c && Date.now() - c.t < TTL ? c.y : null;
 
+    // Akış modu (kart.html): SSE ile cümle cümle gönder
+    if (req.body.akis) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      const yaz = (o) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+      if (onbellek) { yaz({ type: 'tam', yorum: onbellek }); yaz({ type: 'bitti', cached: true }); return res.end(); }
+      let r;
+      try { r = await yorumUret(kart, (x) => yaz({ type: 'cumle', ...x })); }
+      catch (e) { console.error('Yorum hatası:', e.status, e.message); r = { neden: 'yapay zekâ servisine ulaşılamadı' + (e.status ? ' (HTTP ' + e.status + ')' : '') }; }
+      if (r.yorum) { yorumCache.set(ck, { y: r.yorum, t: Date.now() }); yaz({ type: 'bitti', kesik: !!r.kesik }); }
+      else yaz({ type: 'hata', error: `Yorum şu an üretilemedi (${r.neden}); sayılar ve sinyaller geçerli.` });
+      return res.end();
+    }
+
+    // Tek parça mod (geriye uyumluluk)
+    if (onbellek) return res.status(200).json({ success: true, kart, yorum: onbellek, cached: true });
     let yorum = null, neden = null;
     try { ({ yorum, neden } = await yorumUret(kart)); }
     catch (e) { console.error('Yorum hatası:', e.status, e.message); neden = 'yapay zekâ servisine ulaşılamadı' + (e.status ? ' (HTTP ' + e.status + ')' : ''); }
@@ -311,6 +380,7 @@ export default async function handler(req, res) {
       yorumHata: yorum ? null : `Yorum şu an üretilemedi (${neden || 'bilinmeyen neden'}); sayılar ve sinyaller geçerli.` });
   } catch (e) {
     console.error('kart hata:', e);
+    if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ type: 'hata', error: 'Kart üretilemedi.' })}\n\n`); } catch {} return res.end(); }
     return res.status(500).json({ error: 'Kart üretilemedi.' });
   }
 }
