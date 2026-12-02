@@ -1,18 +1,18 @@
-// api/chat.js — Türkiye Tarım Veritabanı Chatbot v3 (Veri + Danışmanlık Router)
+// api/chat.js — Türkiye Tarım Veritabanı Chatbot v4 (Veri + Danışmanlık Router) — Claude API
 // Mimari: Soru -> LLM (tip + alan çıkarımı: JSON) -> [veri] JS+SQL  |  [danismanlik] bilgi JSON / grounded LLM
 // İki tablo: kds (il, 2014-2025)  |  kds_ilce (ilçe + örtüaltı, 2024-2025)
 export const config = { runtime: 'nodejs', maxDuration: 30 };
 import fs from 'fs';
 import path from 'path';
 import initSqlJs from 'sql.js';
-import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
 
 /** ===================== CONFIG ===================== **/
 const DB_FILE    = 'tarimdb.sqlite';         // public/ içinde
 const BILGI_FILE = 'tarim_bilgi.json';       // [YENİ] public/ içinde — danışmanlık bilgi tabanı
 const T_IL    = 'kds';                       // il düzeyi, 2014-2025
 const T_ILCE  = 'kds_ilce';                  // ilçe düzeyi, 2024-2025 (örtüaltı dahil)
-const MODEL   = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+const MODEL   = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';   // hızlı ve ucuz; Vercel'de ANTHROPIC_MODEL ile değiştirilebilir
 const DEBUG   = true;
 
 const ALLOWED_ORIGINS = [
@@ -131,12 +131,11 @@ async function answerAdvisory(question) {
     return { answer: a, source: 'bilgi', konu: hit.konu };
   }
   // uzun kuyruk -> grounded LLM
-  const resp = await openai.chat.completions.create({
-    model: MODEL,
-    messages: [{ role: 'system', content: ADVISORY_SYS }, { role: 'user', content: question }],
-    temperature: 0.3, max_tokens: 500
+  const resp = await anthropic.messages.create({
+    model: MODEL, system: ADVISORY_SYS, max_tokens: 600, temperature: 0.3,
+    messages: [{ role: 'user', content: question }]
   });
-  return { answer: plain(resp.choices[0].message.content || ''), source: 'llm' };
+  return { answer: plain(metin(resp)), source: 'llm' };
 }
 
 /** ===================== ÜRÜN ALIAS TABLOSU (küratörlü) ===================== **/
@@ -338,7 +337,15 @@ function buildSQL(p) {
 }
 
 /** ===================== LLM: SORU -> TİP + ALAN ÇIKARIMI (JSON) ===================== **/
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+// Claude cevabındaki metin bloklarını birleştir
+function metin(resp) { return (resp.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim(); }
+// Cevaptaki ilk { ... son } aralığını JSON olarak oku (model bazen kod bloğu içinde döndürebilir)
+function jsonAl(t) {
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) return {};
+  try { return JSON.parse(t.slice(a, b + 1)); } catch { return {}; }
+}
 
 async function extractFields(question, maxYil) {
   const illerStr = WL.iller.join(', ');
@@ -399,12 +406,11 @@ Soru: "Bu yıl tarlama ne eksem kârlı olur" -> {"tip":"kazanc","il":null,"ilce
 Soru: "Mersin'de ekonomik değeri en yüksek ürün nedir" -> {"tip":"kazanc","il":"Mersin","ilce":null,"urun":null,"ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}
 Soru: "Sera domatesi dekara kaç para kazandırır" -> {"tip":"kazanc","il":null,"ilce":null,"urun":"domates","ortualti":true,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}`;
 
-  const resp = await openai.chat.completions.create({
-    model: MODEL,
-    messages: [{ role: 'system', content: sys }, { role: 'user', content: `Soru: "${question}"` }],
-    temperature: 0, max_tokens: 200, response_format: { type: 'json_object' }
+  const resp = await anthropic.messages.create({
+    model: MODEL, system: sys, max_tokens: 300, temperature: 0,
+    messages: [{ role: 'user', content: `Soru: "${question}"\nSadece JSON nesnesini döndür.` }]
   });
-  return JSON.parse(resp.choices[0].message.content || '{}');
+  return jsonAl(metin(resp));
 }
 
 /** ===================== CEVAP ÜRETİMİ ===================== **/
@@ -699,7 +705,17 @@ export default async function handler(req, res) {
     res.status(200).json(out);
 
   } catch (e) {
-    console.error('Genel hata:', e.message);
+    console.error('Genel hata:', e.status, e.message);
+    // Yapay zekâ servisinden gelen hatalar: kullanıcıya anlaşılır mesaj ver
+    if (e instanceof Anthropic.APIError) {
+      const kredi = /credit|billing|balance/i.test(e.message || '');
+      const anahtar = e.status === 401 || e.status === 403;
+      const yogun = e.status === 429 || e.status === 529 || e.status === 503;
+      const msg = kredi || anahtar ? 'Asistan şu an hizmet dışı (yapay zekâ hesabı). Yöneticiye bildirildi.'
+        : yogun ? 'Yapay zekâ servisi şu an yoğun. Birkaç saniye sonra tekrar deneyin.'
+        : 'Yapay zekâ servisine ulaşılamadı. Tekrar deneyin.';
+      return res.status(503).json({ error: msg, detail: DEBUG ? e.message : undefined });
+    }
     res.status(500).json({ error: 'Sunucu hatası', detail: DEBUG ? e.message : 'Geçici sorun' });
   }
 }
