@@ -132,7 +132,7 @@ async function answerAdvisory(question) {
   }
   // uzun kuyruk -> grounded LLM
   const resp = await anthropic.messages.create({
-    model: MODEL, system: ADVISORY_SYS, max_tokens: 600, temperature: 0.3,
+    model: MODEL, system: ADVISORY_SYS, max_tokens: 2048,   // düşünme de bu sınırdan yer; temperature verilmiyor
     messages: [{ role: 'user', content: question }]
   });
   return { answer: plain(metin(resp)), source: 'llm' };
@@ -407,7 +407,7 @@ Soru: "Mersin'de ekonomik değeri en yüksek ürün nedir" -> {"tip":"kazanc","i
 Soru: "Sera domatesi dekara kaç para kazandırır" -> {"tip":"kazanc","il":null,"ilce":null,"urun":"domates","ortualti":true,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}`;
 
   const resp = await anthropic.messages.create({
-    model: MODEL, system: sys, max_tokens: 300, temperature: 0,
+    model: MODEL, system: sys, max_tokens: 2048,   // düşünme de bu sınırdan yer; temperature verilmiyor
     messages: [{ role: 'user', content: `Soru: "${question}"\nSadece JSON nesnesini döndür.` }]
   });
   return jsonAl(metin(resp));
@@ -705,16 +705,17 @@ export default async function handler(req, res) {
     res.status(200).json(out);
 
   } catch (e) {
-    console.error('Genel hata:', e.status, e.message);
+    const ayrinti = e?.error?.error?.message || e.message;   // Claude'un asıl hata cümlesi
+    console.error('Genel hata:', e.status, ayrinti);
     // Yapay zekâ servisinden gelen hatalar: kullanıcıya anlaşılır mesaj ver
     if (e instanceof Anthropic.APIError) {
-      const kredi = /credit|billing|balance/i.test(e.message || '');
+      const kredi = /credit|billing|balance/i.test(ayrinti || '');
       const anahtar = e.status === 401 || e.status === 403;
       const yogun = e.status === 429 || e.status === 529 || e.status === 503;
       const msg = kredi || anahtar ? 'Asistan şu an hizmet dışı (yapay zekâ hesabı). Yöneticiye bildirildi.'
         : yogun ? 'Yapay zekâ servisi şu an yoğun. Birkaç saniye sonra tekrar deneyin.'
         : 'Yapay zekâ servisine ulaşılamadı. Tekrar deneyin.';
-      return res.status(503).json({ error: msg, detail: DEBUG ? e.message : undefined });
+      return res.status(503).json({ error: msg, detail: DEBUG ? ayrinti : undefined });
     }
     res.status(500).json({ error: 'Sunucu hatası', detail: DEBUG ? e.message : 'Geçici sorun' });
   }
