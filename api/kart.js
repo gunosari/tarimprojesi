@@ -14,7 +14,7 @@ import { aileAdi, kisaAd, ARTIK, PAMUK_TUREV, grupAdi } from '../lib/urunAile.js
 /** ===================== CONFIG ===================== **/
 const DB_FILE = 'tarimdb.sqlite';
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
-const MAX_TOKENS = 2048;          // yorum kısa; temperature verilmiyor
+const MAX_TOKENS = 4096;          // yorum kısa ama model düşünmesi de bu sınırdan yer; temperature verilmiyor
 const URUN_SAYISI = 12;           // sinyal tablosundaki en büyük ürün sayısı (birincilikler ayrıca eklenir)
 const PENCERE = 5;                // trend penceresi: son 5 yıllık değişim (6 yıl)
 const ALLOWED_ORIGINS = [
@@ -220,8 +220,7 @@ KESİN KURALLAR:
 - Türkiye birincisi olunan ürünleri güçlü yön olarak öne çıkar.
 - Sade, resmi ama akıcı Türkçe. Her öneri 1–2 cümle ve hangi ürün/sinyale dayandığı belli olsun.
 
-ÇIKTI: Sadece şu JSON, başka hiçbir şey yazma:
-{"genel":"4–5 cümlelik genel değerlendirme","bakanlik":["1–2 öneri"],"il_mudurlugu":["1–2 öneri"],"uretici":["1–2 öneri"]}`;
+ÇIKTI: Cevabını yalnızca kart_yorumu aracını çağırarak ver. genel: 4–5 cümle; bakanlik, il_mudurlugu, uretici: her biri 1–2 öneri.`;
 
 // Güvenlik ağı: yıl dışında rakam içeren cümleyi at (model kurala uymazsa uydurma sayı karta girmesin)
 function rakamTemizle(s) {
@@ -236,12 +235,37 @@ export function yorumTemizle(j) {
   return out.genel || out.bakanlik.length || out.il_mudurlugu.length || out.uretici.length ? out : null;
 }
 
+// Yapılandırılmış çıktı: model cevabı araç girdisi olarak verir (JSON tırnak/kaçış hatası olmaz)
+const YORUM_ARAC = {
+  name: 'kart_yorumu',
+  description: 'İl karar kartının değerlendirme ve öneri metni.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      genel: { type: 'string', description: '4–5 cümlelik genel değerlendirme' },
+      bakanlik: { type: 'array', items: { type: 'string' }, description: 'Bakanlık / politika yapıcı için 1–2 öneri' },
+      il_mudurlugu: { type: 'array', items: { type: 'string' }, description: 'İl Müdürlüğü / kalkınma ajansı için 1–2 öneri' },
+      uretici: { type: 'array', items: { type: 'string' }, description: 'Üretici / yatırımcı için 1–2 öneri' }
+    },
+    required: ['genel', 'bakanlik', 'il_mudurlugu', 'uretici']
+  }
+};
+
+// Dönüş: { yorum } ya da { neden } — neden kartta gösterilir, teşhisi kolaylaştırır
 async function yorumUret(kart) {
   const resp = await anthropic.messages.create({
     model: MODEL, max_tokens: MAX_TOKENS, system: YORUM_SYS,
+    tools: [YORUM_ARAC], tool_choice: { type: 'auto' },   // 'auto': düşünme açık modellerle de uyumlu
     messages: [{ role: 'user', content: ozetMaddeler(kart) }]
   });
-  return yorumTemizle(jsonAl(metin(resp)));
+  const arac = (resp.content || []).find(b => b.type === 'tool_use' && b.name === 'kart_yorumu');
+  const ham = arac ? arac.input : jsonAl(metin(resp));          // araç çağrılmadıysa metindeki JSON'a düş
+  const yorum = yorumTemizle(ham);
+  if (yorum) return { yorum };
+  const neden = resp.stop_reason === 'max_tokens' ? 'cevap uzunluk sınırında kesildi'
+    : !ham ? 'model beklenen biçimde cevap vermedi' : 'metin rakam süzgecinden geçemedi';
+  console.error('Yorum boş:', neden, resp.stop_reason, JSON.stringify(resp.content).slice(0, 800));
+  return { neden };
 }
 
 /** ===================== RATE LIMIT + ÖNBELLEK ===================== **/
@@ -279,10 +303,12 @@ export default async function handler(req, res) {
     const c = yorumCache.get(ck);
     if (c && Date.now() - c.t < TTL) return res.status(200).json({ success: true, kart, yorum: c.y, cached: true });
 
-    let yorum = null;
-    try { yorum = await yorumUret(kart); } catch (e) { console.error('Yorum hatası:', e.message); }
+    let yorum = null, neden = null;
+    try { ({ yorum, neden } = await yorumUret(kart)); }
+    catch (e) { console.error('Yorum hatası:', e.status, e.message); neden = 'yapay zekâ servisine ulaşılamadı' + (e.status ? ' (HTTP ' + e.status + ')' : ''); }
     if (yorum) yorumCache.set(ck, { y: yorum, t: Date.now() });
-    return res.status(200).json({ success: true, kart, yorum, yorumHata: yorum ? null : 'Yorum şu an üretilemedi; sayılar ve sinyaller geçerli.' });
+    return res.status(200).json({ success: true, kart, yorum,
+      yorumHata: yorum ? null : `Yorum şu an üretilemedi (${neden || 'bilinmeyen neden'}); sayılar ve sinyaller geçerli.` });
   } catch (e) {
     console.error('kart hata:', e);
     return res.status(500).json({ error: 'Kart üretilemedi.' });
