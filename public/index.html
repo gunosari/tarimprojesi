@@ -250,7 +250,7 @@
             <div class="disclaimer-source">
                 📊 <strong>Veri Kaynağı:</strong> TÜİK (Türkiye İstatistik Kurumu) • 
                 <a href="#" onclick="showDataInfo()">Verileri kontrol edin</a> • 
-                2020-2024 dönemi
+                il 2014–2025, ilçe 2024–2025
             </div>
             <div class="disclaimer-warning">
                 ⚠️ <strong>Yapay Zeka Uyarısı:</strong> Bu sohbet asistanı, size yardımcı olmak için hazırlanmıştır. 
@@ -302,22 +302,22 @@
                     body: JSON.stringify({ question })
                 });
 
-                const data = await response.json();
+                let data = {};
+                try { data = await response.json(); } catch (e) {}
 
                 if (!response.ok) {
-                    throw new Error(data.detail || data.error || 'Hata oluştu');
+                    // Kendi hız sınırımız 429 döner; yapay zekâ servisi hataları 503 ve açıklamalı mesajla gelir
+                    if (response.status === 429) showError('Çok fazla istek. Bir dakika bekleyin.');
+                    else showError(data.error || 'Bir hata oluştu. Tekrar deneyin.');
+                    if (data.detail) console.warn('Ayrıntı:', data.detail);
+                    return;
                 }
 
                 showResponse(data.answer, data.processingTime, data.cached);
 
             } catch (error) {
                 console.error('Error:', error);
-                
-                if (error.message.includes('429')) {
-                    showError('Çok fazla istek. Bir dakika bekleyin.');
-                } else {
-                    showError('Bağlantı hatası. Tekrar deneyin.');
-                }
+                showError('Bağlantı hatası. İnternet bağlantınızı kontrol edip tekrar deneyin.');
             } finally {
                 setLoading(false);
             }
