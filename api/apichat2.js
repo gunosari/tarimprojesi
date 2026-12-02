@@ -111,16 +111,9 @@ let sqlPromise = null;
 async function getSQL() {
   if (sqlPromise) return sqlPromise;
   sqlPromise = (async () => {
-    // Önce lokal WASM'ı dene, yoksa CDN fallback
-    const localWasm = path.join(process.cwd(), 'public', 'sql-wasm.wasm');
-    let wasmBinary;
-    try {
-      wasmBinary = fs.readFileSync(localWasm);
-    } catch {
-      const wasmResponse = await fetch('https://sql.js.org/dist/sql-wasm.wasm');
-      wasmBinary = await wasmResponse.arrayBuffer();
-    }
-    return await initSqlJs({ wasmBinary });
+    // WASM'ı kurulu sql.js paketinin kendi klasöründen al: JS ve WASM sürümü her zaman eşleşir.
+    // (public/sql-wasm.wasm eski bir sürümdü; Vercel sql.js'i güncelleyince "pa is not a function" ile çöküyordu.)
+    return await initSqlJs({ locateFile: (f) => path.join(process.cwd(), 'node_modules/sql.js/dist', f) });
   })();
   return sqlPromise;
 }
