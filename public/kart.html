@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>İl Karar Kartı · Tarım</title>
+<style>
+  :root { --mavi:#2f6fd0; --mavi-k:#2559ad; --zemin:#f6f7f9; --kart:#fff; --cizgi:#e2e4e8; --yazi:#1f2630; --soluk:#5b6470;
+          --kirmizi:#c0392b; --sari:#b7791f; --yesil:#2f855a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--zemin); color:var(--yazi); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; }
+  body.gomulu { background:#fff; }
+  .sayfa { max-width:1100px; margin:0 auto; padding:16px; }
+  .ust { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:var(--mavi); color:#fff; padding:12px 16px; border-radius:10px; }
+  .ust h1 { margin:0; font-size:19px; }
+  .ust .sag { display:flex; gap:8px; align-items:center; }
+  .ust select, .ust button { font:inherit; font-size:14px; border:0; border-radius:6px; padding:5px 10px; }
+  .ust button { background:#fff; color:var(--mavi); font-weight:600; cursor:pointer; }
+  .kart { background:var(--kart); border:1px solid var(--cizgi); border-radius:10px; padding:14px 16px; margin-top:12px; }
+  .kart h2 { margin:0 0 8px; font-size:16px; color:var(--mavi-k); }
+  .not { color:var(--soluk); font-size:13px; }
+  .cipler { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; }
+  .cip { background:#e8f0fc; color:var(--mavi-k); border-radius:14px; padding:3px 10px; font-weight:600; font-size:14px; }
+  .cip small { font-weight:400; color:var(--soluk); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--cizgi); text-align:left; vertical-align:top; }
+  th { color:var(--soluk); font-weight:600; font-size:13px; white-space:nowrap; }
+  td.n, th.n { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .tablo { overflow-x:auto; }
+  .sinyal { white-space:nowrap; font-weight:600; }
+  .s-kirmizi { color:var(--kirmizi); } .s-sari, .s-dalgali { color:var(--sari); } .s-yesil { color:var(--yesil); } .s-notr { color:var(--soluk); }
+  .ozet-satir { display:flex; flex-wrap:wrap; gap:16px; align-items:center; }
+  .ozet-satir .buyuk { font-size:22px; font-weight:700; }
+  svg.spark { display:block; }
+  .yorum-genel { font-size:15px; margin:0 0 10px; }
+  .kitle { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .kitle > div { background:var(--zemin); border-radius:8px; padding:10px 12px; }
+  .kitle h3 { margin:0 0 6px; font-size:14px; }
+  .kitle ul { margin:0; padding-left:18px; } .kitle li { margin:4px 0; }
+  .bekle { color:var(--soluk); font-style:italic; }
+  details summary { cursor:pointer; color:var(--mavi-k); font-weight:600; }
+  .kurallar li { margin:3px 0; }
+  .hata { color:var(--kirmizi); }
+  @media (max-width:760px) { .kitle { grid-template-columns:1fr; } .gizle-mobil { display:none; } }
+  @media print { body { background:#fff; } .ust .sag { display:none; } .kart { break-inside:avoid; } .ust { -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
+</style>
+</head>
+<body>
+<div class="sayfa">
+  <div class="ust">
+    <h1>📋 İl karar kartı · <span id="baslik-il">—</span> <span id="baslik-yil"></span></h1>
+    <div class="sag">
+      <select id="il-sec" aria-label="İl seç"></select>
+      <button id="yazdir" type="button">Yazdır</button>
+    </div>
+  </div>
+  <div id="icerik"><div class="kart bekle">Yükleniyor…</div></div>
+</div>
+
+<script>
+(function () {
+  const ILLER = ["Adana","Adıyaman","Afyonkarahisar","Ağrı","Aksaray","Amasya","Ankara","Antalya","Ardahan","Artvin","Aydın","Balıkesir","Bartın","Batman","Bayburt","Bilecik","Bingöl","Bitlis","Bolu","Burdur","Bursa","Çanakkale","Çankırı","Çorum","Denizli","Diyarbakır","Düzce","Edirne","Elazığ","Erzincan","Erzurum","Eskişehir","Gaziantep","Giresun","Gümüşhane","Hakkari","Hatay","Iğdır","Isparta","İstanbul","İzmir","Kahramanmaraş","Karabük","Karaman","Kars","Kastamonu","Kayseri","Kırıkkale","Kırklareli","Kırşehir","Kilis","Kocaeli","Konya","Kütahya","Malatya","Manisa","Mardin","Mersin","Muğla","Muş","Nevşehir","Niğde","Ordu","Osmaniye","Rize","Sakarya","Samsun","Siirt","Sinop","Sivas","Şanlıurfa","Şırnak","Tekirdağ","Tokat","Trabzon","Tunceli","Uşak","Van","Yalova","Yozgat","Zonguldak"];
+  const API = '/api/kart';
+  const ISARET = { kirmizi:'🔴', sari:'🟡', dalgali:'🟡', yesil:'🟢', notr:'⚪' };
+  const ADLAR = { kirmizi:'Sürekli düşüş', sari:'Son yıl düşüşü', dalgali:'Dalgalı', yesil:'Sürekli artış', notr:'Belirgin eğilim yok' };
+
+  const q = new URLSearchParams(location.search);
+  if (q.get('gomulu') === '1') document.body.classList.add('gomulu');
+  const sec = document.getElementById('il-sec');
+  sec.innerHTML = ILLER.map(i => `<option>${i}</option>`).join('');
+  let il = ILLER.includes(q.get('il')) ? q.get('il') : 'Mersin';
+  sec.value = il;
+  sec.addEventListener('change', () => { il = sec.value; const u = new URL(location); u.searchParams.set('il', il); history.replaceState(null, '', u); yukle(); });
+  document.getElementById('yazdir').addEventListener('click', () => window.print());
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+  const sayi = (x) => Math.round(x).toLocaleString('tr-TR');
+  const pay = (x) => '%' + (x * 100).toLocaleString('tr-TR', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  const birim = (b) => (b === 'ton' ? 'ton' : b === 'baş' ? 'baş' : 'adet');
+  const sinyalHtml = (k) => `<span class="sinyal s-${k}">${ISARET[k]} ${ADLAR[k]}</span>`;
+
+  // Basit sparkline: son nokta vurgulu
+  function spark(v, w = 120, h = 30) {
+    const d = v.filter(x => x != null); if (d.length < 2) return '';
+    const mn = Math.min(...d), mx = Math.max(...d), r = mx - mn || 1;
+    const pts = v.map((x, i) => [i * (w - 6) / (v.length - 1) + 3, h - 3 - ((x - mn) / r) * (h - 6)]);
+    const son = pts[pts.length - 1];
+    return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+      <polyline fill="none" stroke="#2f6fd0" stroke-width="1.8" points="${pts.map(p => p.join(',')).join(' ')}"/>
+      <circle cx="${son[0]}" cy="${son[1]}" r="3" fill="#2f6fd0"/></svg>`;
+  }
+
+  async function istek(yorum) {
+    const r = await fetch(API, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ il, yorum }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  }
+
+  function ciz(k) {
+    document.getElementById('baslik-il').textContent = k.il;
+    document.getElementById('baslik-yil').textContent = '· ' + k.yil;
+    const d1 = k.dereceler.filter(d => d.sira === 1), d2 = k.dereceler.filter(d => d.sira === 2), d3 = k.dereceler.filter(d => d.sira === 3);
+    const cip = (d) => `<span class="cip" title="${esc(d.grup)} · ${sayi(d.deger)} ${birim(d.birim)} · Türkiye payı ${pay(d.pay)}">${esc(d.ad)} <small>${pay(d.pay)}</small></span>`;
+    const adlar = (a) => a.map(d => esc(d.ad)).join(', ') || '—';
+    const ts = Object.entries(k.toplam.seri).sort((a, b) => a[0] - b[0]);
+
+    document.getElementById('icerik').innerHTML = `
+    <div class="kart">
+      <h2>🏆 Türkiye birincisi olduğu ürünler (${d1.length})</h2>
+      <div class="cipler">${d1.map(cip).join('') || '<span class="not">Bu yıl birincilik yok.</span>'}</div>
+      <div class="not"><b>Türkiye ikincisi:</b> ${adlar(d2)}<br><b>Türkiye üçüncüsü:</b> ${adlar(d3)}</div>
+    </div>
+
+    <div class="kart">
+      <h2>📊 Ürün grupları ve Türkiye içindeki yeri (${k.yil})</h2>
+      <div class="tablo"><table>
+        <thead><tr><th>Grup</th><th class="n">İl üretimi (ton)</th><th class="n">Türkiye (ton)</th><th class="n">Türkiye payı</th><th class="n">Türkiye sırası</th></tr></thead>
+        <tbody>${k.gruplar.map(g => `<tr><td>${esc(g.grup)}</td><td class="n">${sayi(g.deger)}</td><td class="n">${sayi(g.tr)}</td><td class="n">${pay(g.pay)}</td><td class="n">${g.sira}.</td></tr>`).join('')}
+        <tr><td><b>Toplam bitkisel</b></td><td class="n"><b>${sayi(k.toplam.deger)}</b></td><td class="n">${sayi(k.toplam.tr)}</td><td class="n">${pay(k.toplam.pay)}</td><td class="n"><b>${k.toplam.sira}.</b></td></tr></tbody>
+      </table></div>
+      <p class="not">Çeşitler birleştirilerek hesaplanır (domates = sofralık + salçalık vb.). Örtüaltı, meyve ve sebzenin içindedir, ayrıca sayılmaz.</p>
+    </div>
+
+    <div class="kart">
+      <h2>📈 Toplam üretim eğilimi (${ts[0][0]}–${k.yil})</h2>
+      <div class="ozet-satir">
+        <div>${spark(ts.map(x => x[1]), 260, 54)}<div class="not">${ts[0][0]} … ${k.yil}</div></div>
+        <div>
+          <div>${sinyalHtml(k.toplam.sinyal.kod)}</div>
+          <div>${esc(k.toplam.sinyal.aciklama)}</div>
+          <div class="not" style="margin-top:6px">Ekim alanı (çift ekim dahil): ${sinyalHtml(k.alan.sinyal.kod)} · ${esc(k.alan.sinyal.aciklama)}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="kart">
+      <h2>🚦 Ürün sinyalleri (${k.pencere[0]}–${k.pencere[1]})</h2>
+      <p class="not" style="margin-top:0">İlin en çok ürettiği ürünler ve Türkiye birincisi olduğu ürünler. Önce dikkat isteyenler sıralanır.</p>
+      <div class="tablo"><table>
+        <thead><tr><th>Sinyal</th><th>Ürün</th><th class="gizle-mobil">Grup</th><th class="n">Üretim (ton)</th><th class="n">TR sırası</th><th class="n gizle-mobil">TR payı</th><th class="gizle-mobil">${k.pencere[0]}–${k.pencere[1]}</th><th>Açıklama</th></tr></thead>
+        <tbody>${k.urunler.map(u => `<tr>
+          <td>${sinyalHtml(u.sinyal.kod)}</td><td><b>${esc(u.ad)}</b></td><td class="gizle-mobil">${esc(u.grup)}</td>
+          <td class="n">${sayi(u.uretim)}</td><td class="n">${u.sira ? u.sira + '.' : '—'}</td><td class="n gizle-mobil">${u.pay ? pay(u.pay) : '—'}</td>
+          <td class="gizle-mobil">${u.sinyal.dus != null ? spark(u.sinyal.seri) : ''}</td><td>${esc(u.sinyal.aciklama)}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </div>
+
+    <div class="kart" id="yorum-kart">
+      <h2>💬 Değerlendirme ve öneriler</h2>
+      <p class="bekle" id="yorum-durum">Yorum hazırlanıyor… (birkaç saniye sürebilir; yukarıdaki sayılar hazır)</p>
+      <div id="yorum" hidden></div>
+    </div>
+
+    <div class="kart">
+      <details>
+        <summary>Sinyal kuralları ve kaynak</summary>
+        <ul class="kurallar">${k.kurallar.map(r => `<li>${r.isaret} <b>${esc(r.ad)}:</b> ${esc(r.tanim)}</li>`).join('')}</ul>
+        <p class="not">Kaynak: ${esc(k.kaynak)}. Rakamlar ve sinyaller veriden kodla hesaplanır. Değerlendirme metni yapay zekâ tarafından yalnızca bu göstergelere dayanarak yazılır. Rakam, senaryo ya da neden tahmini içermez. Düşüşlerin nedeni sahada teyit edilmelidir.</p>
+      </details>
+    </div>`;
+  }
+
+  function yorumCiz(y) {
+    const el = document.getElementById('yorum'), du = document.getElementById('yorum-durum');
+    if (!el) return;
+    const liste = (a) => (a && a.length ? `<ul>${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="not">—</p>');
+    el.innerHTML = `<p class="yorum-genel">${esc(y.genel)}</p>
+      <div class="kitle">
+        <div><h3>🏛️ Bakanlık / Politika yapıcı</h3>${liste(y.bakanlik)}</div>
+        <div><h3>🏢 İl Müdürlüğü / Kalkınma ajansı</h3>${liste(y.il_mudurlugu)}</div>
+        <div><h3>🌾 Üretici / Yatırımcı</h3>${liste(y.uretici)}</div>
+      </div>`;
+    el.hidden = false; du.hidden = true;
+  }
+
+  let sayac = 0;
+  async function yukle() {
+    const benim = ++sayac;   // il hızlı değişirse eski cevap yenisini ezmesin
+    document.getElementById('icerik').innerHTML = '<div class="kart bekle">Yükleniyor…</div>';
+    try {
+      const a = await istek(false);
+      if (benim !== sayac) return;
+      ciz(a.kart);
+      const b = await istek(true);
+      if (benim !== sayac) return;
+      if (b.yorum) yorumCiz(b.yorum);
+      else { const du = document.getElementById('yorum-durum'); du.className = 'not'; du.textContent = b.yorumHata || 'Yorum üretilemedi; sayılar ve sinyaller geçerli.'; }
+    } catch (e) {
+      if (benim !== sayac) return;
+      const du = document.getElementById('yorum-durum');
+      if (du) { du.className = 'hata'; du.textContent = 'Yorum alınamadı: ' + e.message; }
+      else document.getElementById('icerik').innerHTML = `<div class="kart hata">Kart yüklenemedi: ${esc(e.message)}</div>`;
+    }
+  }
+
+  // Dashboard'dan il değişikliği (gömülü modda)
+  window.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'kart-il' && ILLER.includes(e.data.il) && e.data.il !== il) { il = e.data.il; sec.value = il; yukle(); }
+  });
+  yukle();
+})();
+</script>
+</body>
+</html>
