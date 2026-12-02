@@ -38,6 +38,10 @@
   .kitle h3 { margin:0 0 6px; font-size:14px; }
   .kitle ul { margin:0; padding-left:18px; } .kitle li { margin:4px 0; }
   .bekle { color:var(--soluk); font-style:italic; }
+  .imlec::after { content:'▍'; color:var(--mavi); animation:yanip 1s steps(1) infinite; margin-left:2px; }
+  @keyframes yanip { 50% { opacity:0; } }
+  .cumle-yeni { animation:belir .35s ease-out; }
+  @keyframes belir { from { opacity:0; } to { opacity:1; } }
   details summary { cursor:pointer; color:var(--mavi-k); font-weight:600; }
   .kurallar li { margin:3px 0; }
   .hata { color:var(--kirmizi); }
@@ -148,7 +152,7 @@
 
     <div class="kart" id="yorum-kart">
       <h2>💬 Değerlendirme ve öneriler</h2>
-      <p class="bekle" id="yorum-durum">Yorum hazırlanıyor… (birkaç saniye sürebilir; yukarıdaki sayılar hazır)</p>
+      <p class="bekle" id="yorum-durum">Yorum hazırlanıyor… (yukarıdaki sayılar hazır)</p>
       <div id="yorum" hidden></div>
     </div>
 
@@ -161,17 +165,67 @@
     </div>`;
   }
 
-  function yorumCiz(y) {
-    const el = document.getElementById('yorum'), du = document.getElementById('yorum-durum');
-    if (!el) return;
-    const liste = (a) => (a && a.length ? `<ul>${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="not">—</p>');
-    el.innerHTML = `<p class="yorum-genel">${esc(y.genel)}</p>
+  // Yorum iskeleti: bölümler baştan görünür, cümleler geldikçe dolar
+  function yorumIskelet() {
+    const el = document.getElementById('yorum'); if (!el) return;
+    el.innerHTML = `<p class="yorum-genel" id="y-genel"></p>
       <div class="kitle">
-        <div><h3>🏛️ Bakanlık / Politika yapıcı</h3>${liste(y.bakanlik)}</div>
-        <div><h3>🏢 İl Müdürlüğü / Kalkınma ajansı</h3>${liste(y.il_mudurlugu)}</div>
-        <div><h3>🌾 Üretici / Yatırımcı</h3>${liste(y.uretici)}</div>
+        <div><h3>🏛️ Bakanlık / Politika yapıcı</h3><ul id="y-bakanlik"></ul></div>
+        <div><h3>🏢 İl Müdürlüğü / Kalkınma ajansı</h3><ul id="y-il_mudurlugu"></ul></div>
+        <div><h3>🌾 Üretici / Yatırımcı</h3><ul id="y-uretici"></ul></div>
       </div>`;
-    el.hidden = false; du.hidden = true;
+    el.hidden = false;
+  }
+  let sonHedef = null;
+  function imlecTasi(h) { if (sonHedef) sonHedef.classList.remove('imlec'); sonHedef = h; if (h) h.classList.add('imlec'); }
+  function cumleEkle(bolum, madde, metin) {
+    let hedef;
+    if (bolum === 'genel') hedef = document.getElementById('y-genel');
+    else {
+      const ul = document.getElementById('y-' + bolum); if (!ul) return;
+      while (ul.children.length <= madde) ul.appendChild(document.createElement('li'));
+      hedef = ul.children[madde];
+    }
+    if (!hedef) return;
+    const sp = document.createElement('span'); sp.className = 'cumle-yeni';
+    sp.textContent = (hedef.textContent ? ' ' : '') + metin;
+    hedef.appendChild(sp); imlecTasi(hedef);
+  }
+  function yorumCiz(y) {   // önbellekten tam yorum
+    yorumIskelet();
+    if (y.genel) cumleEkle('genel', 0, y.genel);
+    for (const b of ['bakanlik', 'il_mudurlugu', 'uretici']) (y[b] || []).forEach((m, i) => cumleEkle(b, i, m));
+    imlecTasi(null);
+  }
+  function bosBolumleriKapat() {
+    for (const b of ['bakanlik', 'il_mudurlugu', 'uretici']) { const ul = document.getElementById('y-' + b); if (ul && !ul.children.length) ul.outerHTML = '<p class="not">—</p>'; }
+  }
+
+  // SSE akışını oku: her "data: {...}" satırı bir olay
+  async function yorumAkis(benim) {
+    const r = await fetch(API, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ il, yorum: true, akis: true }) });
+    if (!r.ok || !r.body) { const j = await r.json().catch(() => ({})); throw new Error(j.error || ('HTTP ' + r.status)); }
+    const du = document.getElementById('yorum-durum');
+    du.textContent = 'Yazıyor…';
+    yorumIskelet(); imlecTasi(document.getElementById('y-genel'));
+    const okuyucu = r.body.getReader(), coz = new TextDecoder();
+    let tampon = '', bitti = false;
+    while (!bitti) {
+      const { value, done } = await okuyucu.read(); if (done) break;
+      if (benim !== sayac) { okuyucu.cancel(); return; }
+      tampon += coz.decode(value, { stream: true });
+      let i;
+      while ((i = tampon.indexOf('\n\n')) >= 0) {
+        const blok = tampon.slice(0, i); tampon = tampon.slice(i + 2);
+        if (!blok.startsWith('data: ')) continue;
+        let o; try { o = JSON.parse(blok.slice(6)); } catch { continue; }
+        if (o.type === 'cumle') cumleEkle(o.bolum, o.madde, o.metin);
+        else if (o.type === 'tam') yorumCiz(o.yorum);
+        else if (o.type === 'bitti') { bitti = true; du.hidden = true; if (o.kesik) { du.hidden = false; du.className = 'not'; du.textContent = 'Not: cevap uzunluk sınırında kesildi, eksik olabilir.'; } }
+        else if (o.type === 'hata') { bitti = true; du.className = 'hata'; du.textContent = o.error; }
+      }
+    }
+    imlecTasi(null); bosBolumleriKapat();
   }
 
   let sayac = 0;
@@ -182,10 +236,7 @@
       const a = await istek(false);
       if (benim !== sayac) return;
       ciz(a.kart);
-      const b = await istek(true);
-      if (benim !== sayac) return;
-      if (b.yorum) yorumCiz(b.yorum);
-      else { const du = document.getElementById('yorum-durum'); du.className = 'not'; du.textContent = b.yorumHata || 'Yorum üretilemedi; sayılar ve sinyaller geçerli.'; }
+      await yorumAkis(benim);
     } catch (e) {
       if (benim !== sayac) return;
       const du = document.getElementById('yorum-durum');
