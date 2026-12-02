@@ -12,8 +12,9 @@ const DB_FILE    = 'tarimdb.sqlite';         // public/ içinde
 const BILGI_FILE = 'tarim_bilgi.json';       // [YENİ] public/ içinde — danışmanlık bilgi tabanı
 const T_IL    = 'kds';                       // il düzeyi, 2014-2025
 const T_ILCE  = 'kds_ilce';                  // ilçe düzeyi, 2024-2025 (örtüaltı dahil)
+const T_EK    = 'kds_ek';                    // hayvan varlığı (baş) + süs bitkileri (adet), ilçe düzeyi, 2024-2025
 const MODEL   = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';   // hızlı ve ucuz; Vercel'de ANTHROPIC_MODEL ile değiştirilebilir
-const DEBUG   = true;
+const DEBUG   = process.env.DEBUG === '1';   // canlıda kapalı: SQL ve iç alanlar dışarı gitmesin (Vercel'de DEBUG=1 ile açılır)
 
 const ALLOWED_ORIGINS = [
   'https://tarim.emomonsdijital.com',        // asıl çağıran (WordPress)
@@ -67,7 +68,9 @@ function buildWhitelist(db) {
   const ilceByNorm = {}; ilceler.forEach(r => { (ilceByNorm[norm(r.ilce)] ||= []).push(r.il); });
   const urunByNorm = {}; [...new Set([...urunIl, ...urunIlce])].forEach(u => urunByNorm[norm(u)] = u);
 
-  WL = { iller, ilByNorm, ilceByNorm, urunByNorm,
+  const ekRows = queryAll(db, `SELECT DISTINCT "Ürün" u, "Ürün Grubu" g FROM ${T_EK}`);
+  const ekGrup = {}; ekRows.forEach(r => ekGrup[r.u] = r.g);
+  WL = { iller, ilByNorm, ilceByNorm, urunByNorm, ekUrunler: ekRows.map(r => r.u), ekGrup,
          urunIlSet: new Set(urunIl), urunIlceSet: new Set(urunIlce) };
   return WL;
 }
@@ -142,6 +145,7 @@ async function answerAdvisory(question) {
 // Genel aile terimi -> kesin ürün listesi. Yanlış pozitifler (Yer Elması, Kara Buğday...) dışarıda.
 const ALIAS = {
   'elma':    ['Elma Amasya','Elma Golden','Elma Granny Smith','Elma Starking','Diğer Elmalar'],
+
   'domates': ['Domates Sofralık','Domates Salçalık'],
   'buğday':  ['Durum Buğdayı','Buğday Durum Buğdayı Hariç'],
   'üzüm':    ['Sofralık Üzüm Çekirdekli','Sofralık Üzüm Çekirdeksiz','Kurutmalık Üzüm Çekirdekli','Kurutmalık Üzüm Çekirdeksiz','Şaraplık Üzümler'],
@@ -151,7 +155,18 @@ const ALIAS = {
   'fasulye': ['Fasulye Kuru','Fasulye Taze'],
   'soğan':   ['Soğan Kuru','Soğan Taze'],
   'arpa':    ['Arpa Diğer','Arpa Biralık'],
-  'zeytin':  ['Sofralık Zeytinler'],   // yağlık adı kısalmış olabilir; fallback yakalar
+  'zeytin':  ['Sofralık Zeytinler','Yağlık Zeytinler Zeytinyağı Üre'],
+  'kabak':   ['Kabak Sakız','Kabak Çerezlik'],          // bal kabağı ayrı tür
+  'marul':   ['Marul Göbekli','Marul Kıvırcık','Marul İceberg'],
+  'lahana':  ['Lahana Beyaz','Lahana Kara Yaprak','Lahana Kırmızı','Lahana Brüksel'],
+  'turp':    ['Turp Beyaz','Turp Kırmızı','Turp Bayır'],
+  'kereviz': ['Kereviz Kök','Kereviz Sap'],
+  'sarımsak':['Sarımsak Kuru','Sarımsak Taze'],
+  'greyfurt':['Greyfurt Altıntop'],
+  'mercimek':['Mercimek Kuru Kırmızı','Mercimek Kuru Yeşil'],
+  'ayçiçeği':['Ayçiçeği Tohumu Yağlık','Ayçiçeği Tohumu Çerezlik'],
+  'limon':   ['Limon Ve Misket Limonu'],
+  'muz':     ['Muz Plantain Ve Benzerleri'],
   'incir':   ['İncir Yaş'],
   // Halk adı ≠ TÜİK adı olanlar
   'salatalık': ['Hıyar Sofralık','Hıyar Turşuluk'],
@@ -210,6 +225,80 @@ function resolveIlce(term) {
   return WL.ilceByNorm[n] ? n : (Object.keys(WL.ilceByNorm).find(k => k.startsWith(n.slice(0, 4))) || null);
 }
 
+/** ===================== ÜRÜN AİLESİ (dashboard ile aynı kural) ===================== **/
+// Sıralamada çeşitler önce ürüne toplanır: domates = sofralık + salçalık, üzüm = sofralık + kurutmalık + şaraplık...
+// Yem (yeşilot, hasıl, slaj, yemlik) ve tohum kalemleri ayrı ürün kalır.
+function aileAdi(grup, u) {
+  if (grup === 'Meyve') {
+    if (/^Mandalina/.test(u)) return 'Mandalina';
+    if (/^(Portakal|Diğer Portakallar)/.test(u)) return 'Portakal';
+    if (/^(Elma |Diğer Elmalar)/.test(u)) return 'Elma';
+    if (/(Sofralık|Kurutmalık) Üzüm|^Şaraplık Üzümler/.test(u)) return 'Üzüm';
+    if (/Zeytin/.test(u)) return 'Zeytin';
+    if (/^Greyfurt/.test(u)) return 'Greyfurt';
+  } else if (grup === 'Sebze') {
+    for (const k of ['Domates', 'Biber', 'Hıyar', 'Lahana', 'Marul', 'Turp', 'Soğan', 'Sarımsak', 'Kereviz']) if (u.startsWith(k + ' ')) return k;
+    if (/^Kabak (Sakız|Çerezlik)/.test(u)) return 'Kabak';
+  } else if (grup === 'Tahıl') {
+    if (u === 'Durum Buğdayı' || u === 'Buğday Durum Buğdayı Hariç') return 'Buğday';
+    if (/^Arpa (Biralık|Diğer)$/.test(u)) return 'Arpa';
+    if (/^Mercimek Kuru/.test(u)) return 'Mercimek';
+    if (/^Bakla Kuru/.test(u)) return 'Bakla (kuru)';
+    if (/^Ayçiçeği Tohumu/.test(u)) return 'Ayçiçeği';
+    if (/^Fiğ \S+ Yeşil Ot$/.test(u)) return 'Fiğ (yeşil ot)';
+    if (/^Fiğ \S+ Tohumu$/.test(u)) return 'Fiğ tohumu';
+  }
+  return u;
+}
+const KISA = { 'Limon Ve Misket Limonu': 'Limon', 'Muz Plantain Ve Benzerleri': 'Muz', 'Yenidünya Malta Eriği': 'Yenidünya',
+  'Trabzon Hurması Cennet Elması': 'Trabzon hurması', 'Keçiboynuzu Harnup': 'Keçiboynuzu', 'Frenk İnciri Hint Mısır İnciri': 'Frenk inciri',
+  'Şam Fıstığı Antep Fıstığı': 'Antep fıstığı', 'Patates Tatlı Patates Hariç': 'Patates', 'Greyfurt Altıntop': 'Greyfurt' };
+function kisaAd(u) {
+  return KISA[u] || String(u).replace(/ İşlenmemiş$/, '').replace(/^(.*), Kesme$/, '$1 (kesme)');
+}
+const ARTIK = /^(Diğer|Başka Yerde)/i;
+
+// BİRİNCİLİK: bir ilin Türkiye'de 1., 2., 3. olduğu ürünler (il düzeyi, örtüaltı ayrıca sayılmaz)
+function birincilikHesapla(db, il, yil) {
+  const aileler = new Map();   // "grup|aile" -> {ad, grup, birim, v: Map(il -> değer)}
+  const ekle = (grup, ad, birim, ilAd, deger) => {
+    if (!(deger > 0) || ARTIK.test(ad)) return;
+    const k = grup + '|' + ad;
+    let o = aileler.get(k);
+    if (!o) { o = { ad, grup, birim, v: new Map() }; aileler.set(k, o); }
+    o.v.set(ilAd, (o.v.get(ilAd) || 0) + deger);
+  };
+  for (const r of queryAll(db, `SELECT "İl" il, "Ürün Grubu" grup, "Ürün" urun, SUM("Üretim") d FROM ${T_IL} WHERE "Yıl"=${yil} GROUP BY 1,2,3`))
+    ekle(r.grup, aileAdi(r.grup, r.urun), 'ton', r.il, r.d);
+  for (const r of queryAll(db, `SELECT "İl" il, "Ürün Grubu" grup, "Ürün" urun, "Birim" birim, SUM("Miktar") d FROM ${T_EK} WHERE "Yıl"=${yil} GROUP BY 1,2,3,4`))
+    ekle(r.grup, r.urun, r.birim, r.il, r.d);
+  const out = [];
+  for (const o of aileler.values()) {
+    const v = o.v.get(il) || 0;
+    if (v <= 0) continue;
+    let tr = 0, ust = 0;
+    for (const x of o.v.values()) { tr += x; if (x > v) ust++; }
+    if (ust < 3) out.push({ ad: kisaAd(o.ad), grup: o.grup, birim: o.birim, sira: ust + 1, deger: v, tr, pay: v / tr });
+  }
+  const BO = { ton: 0, 'baş': 1, adet: 2 };
+  return out.sort((a, b) => a.sira - b.sira || BO[a.birim] - BO[b.birim] || b.deger - a.deger);
+}
+
+// EK TABLO (hayvan varlığı, süs bitkileri): terimi çözümle
+const EK_GRUP = { 'hayvan':'Hayvancılık','hayvancılık':'Hayvancılık','hayvan varlığı':'Hayvancılık','hayvan sayısı':'Hayvancılık',
+  'büyükbaş':'Hayvancılık','küçükbaş':'Hayvancılık','süs bitkisi':'Süs Bitkileri','süs bitkileri':'Süs Bitkileri','kesme çiçek':'Süs Bitkileri','çiçek':'Süs Bitkileri' };
+const EK_ALIAS = { 'büyükbaş': ['Sığır','Manda'], 'küçükbaş': ['Koyun','Keçi'], 'inek': ['Sığır'], 'koyun keçi': ['Koyun','Keçi'],
+  'at': ['At, Eşek, Katır'], 'eşek': ['At, Eşek, Katır'], 'katır': ['At, Eşek, Katır'] };
+function resolveEk(term) {
+  if (!term) return null;
+  const n = norm(term);
+  if (EK_ALIAS[n]) return { grup: 'Hayvancılık', urunler: EK_ALIAS[n] };
+  if (EK_GRUP[n] && !['büyükbaş','küçükbaş'].includes(n)) return { grup: EK_GRUP[n], urunler: [] };
+  const hit = WL.ekUrunler.filter(u => { const k = norm(u); return k === n || k.split(' ')[0] === n || (n.length >= 4 && k.startsWith(n)); });
+  if (!hit.length) return null;
+  return { grup: WL.ekGrup[hit[0]], urunler: hit };
+}
+
 /** ===================== SQL ŞABLONLARI ===================== **/
 function inList(arr) { return arr.map(u => `'${u.replace(/'/g, "''")}'`).join(','); }
 
@@ -237,11 +326,13 @@ function buildSQL(p) {
   if (intent === 'urun_top') {
     const metrik = p.metrik === 'alan' ? 'SUM("Alan")' : 'SUM("Üretim")';
     const limit = p.limit && p.limit > 0 && p.limit <= 20 ? p.limit : 5;
-    return `SELECT "Ürün" urun, ${metrik} deger, SUM("Alan") alan, SUM("Üretim") uretim
+    // Limit ve aile toplaması JS'te (handler) yapılır; örtüaltı istenmedikçe ayrıca sayılmaz (meyve/sebzenin içinde)
+    const ortuHaric = p.ortualti || grup === 'Örtüaltı' ? '' : ` AND "Ürün Grubu"<>'Örtüaltı'`;
+    return `SELECT "Ürün Grubu" grup, "Ürün" urun, ${metrik} deger, SUM("Alan") alan, SUM("Üretim") uretim
       FROM ${tablo}
-      WHERE "Yıl"=${yil}${ilFiltre}${ilceFiltre}${urunFiltre}
-      GROUP BY "Ürün" HAVING deger > 0
-      ORDER BY deger DESC LIMIT ${limit}`;
+      WHERE "Yıl"=${yil}${ilFiltre}${ilceFiltre}${urunFiltre}${ortuHaric}
+      GROUP BY "Ürün Grubu", "Ürün" HAVING deger > 0
+      ORDER BY deger DESC`;
   }
 
   // 1c) ILCE_DAGILIM: "bir ürünün il içindeki ilçelere dağılımı" -> her ilçe ayrı satır
@@ -359,7 +450,7 @@ Alanlar:
 - "ortualti": Soru sera/örtüaltı içeriyorsa true, değilse false.
 - "yil": Tek yıl geçiyorsa (örn 2023) o sayı; geçmiyorsa null.
 - "yilStart","yilEnd": Aralık/trend varsa (örn "son 5 yıl","2020-2024 arası") başlangıç ve bitiş; yoksa null.
-- "intent": "uretim" | "alan" | "siralama" | "urun_top" | "ilce_dagilim" | "verim" | "trend" | "karsilastirma". (tip="danismanlik" ise önemsiz, "uretim" yazabilirsin.)
+- "intent": "uretim" | "alan" | "siralama" | "urun_top" | "ilce_dagilim" | "verim" | "trend" | "karsilastirma" | "urun_karsilastirma" | "degisim" | "birincilik". (tip="danismanlik" ise önemsiz, "uretim" yazabilirsin.)
    * İKİ İL karşılaştırması (aynı ürün, farklı iller): "Adana Antalya domates karşılaştır","Konya mı Ankara mı buğday" -> "karsilastirma"
    * İKİ+ ÜRÜN karşılaştırması (aynı il, farklı ürünler): "Mersin'de limon mu portakal mı daha çok","domates biber salatalık Mersin'de","hangisi daha fazla üretiliyor limon mu muz mu" -> "urun_karsilastirma"
    * BİR ÜRÜNÜ en çok üreten/ekilen İLLER (ürün belli, il aranıyor): "en çok elma üreten il","limon üretiminde kaçıncı" -> "siralama"
@@ -368,6 +459,7 @@ Alanlar:
    * VERİMLİLİK (kg/dekar, "en verimli","verim","dekar başına"): "Mersin'de en verimli ürün","hangi ilçe domateste en verimli","verimi en yüksek" -> "verim"
    * EN ÇOK ARTAN/AZALAN ÜRÜNLER (ürünler sıralanıyor, tek ürünün serisi değil): "en çok artan ürün","hangi ürün düşüşte","en çok azalan 5 ürün","yükselen ürünler" -> "degisim"
    * TEK ÜRÜNÜN yıllara göre serisi: "Mersin limon trendi","son 5 yılda buğday üretimi","yıllara göre değişim" -> "trend"
+   * BİR İLİN Türkiye'de birinci/ikinci/üçüncü olduğu ÜRÜNLER (ürün belli değil, il belli): "Mersin hangi ürünlerde birinci","Mersin'in Türkiye'de ilk üçte olduğu ürünler","Konya hangi ürünlerde ikinci" -> "birincilik"
    * tek ürünün "alan","kaç dekar","ekili alan" değeri -> "alan"
    * diğer hepsi -> "uretim"
 - "metrik": intent="urun_top" | "ilce_dagilim" | "degisim" için. "uretim" (varsayılan, ton) veya "alan" (dekar). "en çok ekilen","alana göre","en geniş alan" -> "alan"; "en çok üretilen","en çok yetişen" -> "uretim".
@@ -380,6 +472,10 @@ NOT: "ilce_dagilim" için bir il ADI ŞART (ilçeleri o ile göre listeleriz). "
 Soru: "Mersin limon üretimi" -> {"tip":"veri","il":"Mersin","ilce":null,"urun":"limon","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}
 Soru: "Mersin sebze üretimi" -> {"tip":"veri","il":"Mersin","ilce":null,"urun":"sebze","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}
 Not: "sebze","meyve","tahıl" birer üründür değil GRUP'tur; yine de "urun" alanına o kelimeyi yaz.
+Not: Hayvanlar (keçi, koyun, sığır, manda, büyükbaş, küçükbaş, hayvan) ve süs bitkileri (nergis, gül, karanfil, lale, süs bitkisi) de "urun" alanına yazılır.
+Soru: "Mersin hangi ürünlerde Türkiye birincisi" -> {"tip":"veri","il":"Mersin","ilce":null,"urun":null,"ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"birincilik"}
+Soru: "Mersin keçi sayısında kaçıncı" -> {"tip":"veri","il":"Mersin","ilce":null,"urun":"keçi","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"siralama"}
+Soru: "Tarsus'ta kaç koyun var" -> {"tip":"veri","il":"Mersin","ilce":"Tarsus","urun":"koyun","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}
 Soru: "Tarsus'ta domates" -> {"tip":"veri","il":"Mersin","ilce":"Tarsus","urun":"domates","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"uretim"}
 Soru: "Mersin ilçelerinde üretilen domates" -> {"tip":"veri","il":"Mersin","ilce":null,"urun":"domates","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"ilce_dagilim","metrik":"uretim"}
 Soru: "Limon Mersin'de hangi ilçelerde en çok ekiliyor" -> {"tip":"veri","il":"Mersin","ilce":null,"urun":"limon","ortualti":false,"yil":null,"yilStart":null,"yilEnd":null,"intent":"ilce_dagilim","metrik":"alan"}
@@ -551,6 +647,57 @@ function buildAnswer(p, rows) {
   return `${yer} ${p.yil} yılı ${urunAd} üretimi: ${fmt(r.uretim)} ton (alan ${fmt(r.alan)} dekar, verim ${fmt(r.verim)} kg/dekar).`;
 }
 
+/** ===================== EK TABLO CEVAPLARI (hayvan / süs) ===================== **/
+function answerEk(db, p, ek, yil) {
+  const q = (x) => String(x).replace(/'/g, "''");
+  const urunF = ek.urunler.length ? ` AND "Ürün" IN (${inList(ek.urunler)})` : ` AND "Ürün Grubu"='${q(ek.grup)}'`;
+  const hayvan = ek.grup === 'Hayvancılık';
+  const birim = hayvan ? 'baş' : 'adet';
+  const ad = ek.urunler.length ? ek.urunler.map(u => kisaAd(u).toLocaleLowerCase('tr')).join(' + ') : (hayvan ? 'hayvan varlığı' : 'süs bitkileri');
+  const olcu = hayvan ? 'sayısı' : 'üretimi';
+  const olcuDa = hayvan ? 'sayısında' : 'üretiminde';
+  const yer = p.ilce ? `${p.ilce} (${p.il})` : (p.il || 'Türkiye');
+  const ilF = p.il ? ` AND "İl"='${q(p.il)}'` : '';
+  const ilceF = p.ilce ? ` AND "İlçe"='${q(p.ilce)}'` : '';
+
+  if (p.intent === 'siralama' || p.intent === 'birincilik') {
+    const rows = queryAll(db, `SELECT "İl" il, SUM("Miktar") d FROM ${T_EK} WHERE "Yıl"=${yil}${urunF} GROUP BY 1 HAVING d>0 ORDER BY d DESC`);
+    if (!rows.length) return 'Bu sorguya uygun veri bulunamadı.';
+    const tr = rows.reduce((t, r) => t + r.d, 0);
+    if (p.il) {
+      const i = rows.findIndex(r => r.il === p.il);
+      if (i < 0) return `${p.il} için ${yil} yılında ${ad} kaydı yok.`;
+      const pay = (rows[i].d / tr * 100).toFixed(1).replace('.', ',');
+      const diger = i === 0 ? (rows[1] ? ` İkinci ${rows[1].il} (${fmt(rows[1].d)} ${birim}).` : '') : ` Birinci ${rows[0].il} (${fmt(rows[0].d)} ${birim}).`;
+      return `${p.il}, ${yil} yılı ${ad} ${olcuDa} Türkiye ${i + 1}. sırada (${fmt(rows[i].d)} ${birim}, Türkiye'nin %${pay}'i).${diger}`;
+    }
+    return `${yil} yılı ${ad} ${olcuDa} ilk 5 il:\n` + rows.slice(0, 5).map((r, i) => `${i + 1}. ${r.il}: ${fmt(r.d)} ${birim} (%${(r.d / tr * 100).toFixed(1).replace('.', ',')})`).join('\n');
+  }
+  if (p.intent === 'ilce_dagilim' && p.il) {
+    const rows = queryAll(db, `SELECT "İlçe" ilce, SUM("Miktar") d FROM ${T_EK} WHERE "Yıl"=${yil}${ilF}${urunF} GROUP BY 1 HAVING d>0 ORDER BY d DESC`);
+    if (!rows.length) return 'Bu sorguya uygun veri bulunamadı.';
+    const top = rows.reduce((t, r) => t + r.d, 0);
+    return `${p.il} ilçelerinde ${yil} yılı ${ad} ${olcu} (toplam ${fmt(top)} ${birim}):\n` + rows.map((r, i) => `${i + 1}. ${r.ilce}: ${fmt(r.d)} ${birim} (%${Math.round(r.d / top * 100)})`).join('\n');
+  }
+  if (p.intent === 'karsilastirma' && p.il && p.il2) {
+    const rows = queryAll(db, `SELECT "İl" il, SUM("Miktar") d FROM ${T_EK} WHERE "Yıl"=${yil} AND "İl" IN ('${q(p.il)}','${q(p.il2)}')${urunF} GROUP BY 1 ORDER BY d DESC`);
+    if (rows.length < 2) return `Karşılaştırma için iki ilin de ${ad} verisi gerekli; biri bulunamadı.`;
+    return `${yil} yılı ${ad} ${olcu} karşılaştırması:\n• ${rows[0].il}: ${fmt(rows[0].d)} ${birim}\n• ${rows[1].il}: ${fmt(rows[1].d)} ${birim}`;
+  }
+  if (p.intent === 'trend') {
+    const rows = queryAll(db, `SELECT "Yıl" y, SUM("Miktar") d FROM ${T_EK} WHERE 1=1${ilF}${ilceF}${urunF} GROUP BY 1 ORDER BY 1`);
+    return `${yer} ${ad} ${olcu} (bu veride yalnızca 2024–2025 var):\n` + rows.map(r => `${r.y}: ${fmt(r.d)} ${birim}`).join('\n');
+  }
+  // Varsayılan: toplam (hayvanda tür kırılımıyla)
+  const rows = queryAll(db, `SELECT "Ürün" urun, SUM("Miktar") d, SUM("Alan") alan FROM ${T_EK} WHERE "Yıl"=${yil}${ilF}${ilceF}${urunF} GROUP BY 1 HAVING d>0 ORDER BY d DESC`);
+  if (!rows.length) return `${yer} için ${yil} yılında ${ad} kaydı yok.`;
+  const top = rows.reduce((t, r) => t + r.d, 0);
+  const alan = rows.reduce((t, r) => t + (r.alan || 0), 0);
+  let cevap = `${yer} ${yil} yılı ${ad} ${olcu}: ${fmt(top)} ${birim}` + (!hayvan && alan ? ` (alan ${fmt(alan)} dekar)` : '') + '.';
+  if (rows.length > 1) cevap += '\n' + rows.slice(0, 8).map(r => `• ${kisaAd(r.urun)}: ${fmt(r.d)} ${birim}`).join('\n');
+  return cevap;
+}
+
 /** ===================== RATE LIMIT + CACHE ===================== **/
 const rl = new Map(); const RL_WIN = 60000, RL_MAX = 15;
 function rateOk(ip) {
@@ -558,9 +705,9 @@ function rateOk(ip) {
   if (a.length >= RL_MAX) return false; a.push(now); rl.set(ip, a); return true;
 }
 const cache = new Map(); const TTL = 300000, CMAX = 100;
-const cKey = q => norm(q);
-function cGet(q) { const c = cache.get(cKey(q)); if (c && Date.now() - c.t < TTL) return c.d; cache.delete(cKey(q)); return null; }
-function cSet(q, d) { if (cache.size >= CMAX) cache.delete(cache.keys().next().value); cache.set(cKey(q), { d, t: Date.now() }); }
+const cKey = (q, b) => norm(q) + '|' + ((b && b.il) || '') + '|' + ((b && b.ilce) || '');
+function cGet(q, b) { const k = cKey(q, b); const c = cache.get(k); if (c && Date.now() - c.t < TTL) return c.d; cache.delete(k); return null; }
+function cSet(q, d, b) { if (cache.size >= CMAX) cache.delete(cache.keys().next().value); cache.set(cKey(q, b), { d, t: Date.now() }); }
 
 /** ===================== MAIN HANDLER ===================== **/
 export default async function handler(req, res) {
@@ -577,9 +724,11 @@ export default async function handler(req, res) {
 
   try {
     const { question } = req.body || {};
+    const baglamHam = (req.body && typeof req.body.baglam === 'object' && req.body.baglam) || {};
+    let baglam = { il: null, ilce: null };   // dashboard'da seçili il/ilçe (doğrulanınca dolar)
     if (!question?.trim()) return res.status(400).json({ error: 'Soru gerekli' });
 
-    const hit = cGet(question);
+    const hit = cGet(question, baglamHam);
     if (hit) return res.status(200).json({ ...hit, cached: true, processingTime: Date.now() - t0 });
 
     const db = await getDB();
@@ -592,13 +741,24 @@ export default async function handler(req, res) {
     const f = await extractFields(question, maxYil);
     if (DEBUG) console.log('LLM fields:', JSON.stringify(f));
 
+    // 1.2) Dashboard bağlamı: soruda il yoksa paneldeki seçili il kullanılır (sadece whitelist'teki adlar)
+    if (typeof baglamHam.il === 'string' && WL.ilByNorm[norm(baglamHam.il)]) baglam.il = WL.ilByNorm[norm(baglamHam.il)];
+    if (baglam.il && typeof baglamHam.ilce === 'string' && (WL.ilceByNorm[norm(baglamHam.ilce)] || []).includes(baglam.il)) baglam.ilce = baglamHam.ilce;
+    let baglamNotu = '';
+    const kaciinci = /kaçıncı|sıra(mız|sı|da)|birinci|ikinci|üçüncü|ilk ?(3|üç)/.test(norm(question));
+    if (baglam.il && !f.il && !f.il2 && (!['siralama', 'karsilastirma'].includes(f.intent) || kaciinci)) {
+      f.il = baglam.il; baglamNotu = baglam.il;
+      if (baglam.ilce && !f.ilce && ['uretim', 'alan', 'urun_top'].includes(f.intent)) { f.ilce = baglam.ilce; baglamNotu = baglam.ilce + ', ' + baglam.il; }
+    }
+    const notEkle = (a) => (baglamNotu ? a + `\n\n(Paneldeki seçime göre: ${baglamNotu})` : a);
+
     // 1.5) [YENİ] ROUTER
     // Kazanç/kârlılık sorusu -> "Ne Ekeceğim" widget'ına yönlendir (bot net kâr rakamı vermez)
     if (f.tip === 'kazanc') {
       const out = { success: true, mode: 'kazanc', processingTime: Date.now() - t0,
         answer: 'Kârlılık ve "ne ekmeli" tahminleri için "Ne Ekeceğim, Ne Kazanacağım" aracımıza bakın — orada ürün başına tahmini net kâr, risk ve başabaş fiyatı yer alıyor. Ben üretim, alan, verim ve sıralama sorularında yardımcı olabilirim.',
         debug: DEBUG ? { fields: f } : null };
-      cSet(question, out);
+      cSet(question, out, baglamHam);
       return res.status(200).json(out);
     }
     // Danışmanlık sorusu -> bilgi tabanı / grounded LLM
@@ -607,10 +767,37 @@ export default async function handler(req, res) {
       const out = { success: true, answer: adv.answer, mode: 'danismanlik',
         source: adv.source, processingTime: Date.now() - t0,
         debug: DEBUG ? { fields: f, konu: adv.konu || null } : null };
-      cSet(question, out);
+      cSet(question, out, baglamHam);
       return res.status(200).json(out);
     }
     // tip="veri" (veya boş) -> aşağıdaki mevcut SQL path aynen çalışır
+
+    // 1.6) BİRİNCİLİK: "Mersin hangi ürünlerde birinci / ilk üçte"
+    if (f.intent === 'birincilik') {
+      const bil = resolveIl(f.il);
+      if (!bil) return res.status(200).json({ success: true, processingTime: Date.now() - t0,
+        answer: 'Hangi il için? Örnek: "Mersin hangi ürünlerde Türkiye birincisi".' });
+      const ekYil = queryAll(db, `SELECT MAX("Yıl") y FROM ${T_EK}`)[0].y;
+      const yilB = Math.min(f.yil || maxYil, maxYil, ekYil);
+      const liste = birincilikHesapla(db, bil, yilB);
+      const satir = (r) => `${r.ad} (${fmt(Math.round(r.deger))} ${r.birim}, %${(r.pay * 100).toFixed(1).replace('.', ',')})`;
+      const blok = (n, et) => { const x = liste.filter(r => r.sira === n); return `Türkiye ${n}.${et} olduğu ürünler (${x.length}): ` + (x.length ? x.map(satir).join(', ') : 'yok') + '.'; };
+      const answer = notEkle(`${bil}, ${yilB} yılı:\n${blok(1, 'si')}\n\n${blok(2, 'si')}\n\n${blok(3, 'sü')}\n\nÇeşitler ürüne toplanarak sıralandı (ör. domates = sofralık + salçalık); örtüaltı ayrıca sayılmadı, "diğer" kalemleri hariç.`);
+      const out = { success: true, answer, mode: 'veri', processingTime: Date.now() - t0, debug: DEBUG ? { fields: f } : null };
+      cSet(question, out, baglamHam);
+      return res.status(200).json(out);
+    }
+
+    // 1.7) EK TABLO: hayvan varlığı ve süs bitkileri
+    const ek = resolveEk(f.urun);
+    if (ek && !resolveGrup(f.urun) && !(WL.urunByNorm[norm(f.urun)])) {
+      const ekYil = queryAll(db, `SELECT MAX("Yıl") y FROM ${T_EK}`)[0].y;
+      const pe = { il: resolveIl(f.il), il2: resolveIl(f.il2), ilce: f.ilce || null, intent: f.intent || 'uretim' };
+      const answer = notEkle(answerEk(db, pe, ek, Math.min(f.yil || ekYil, ekYil)));
+      const out = { success: true, answer, mode: 'veri', processingTime: Date.now() - t0, debug: DEBUG ? { fields: f, ek } : null };
+      cSet(question, out, baglamHam);
+      return res.status(200).json(out);
+    }
 
     // 2) Deterministik çözümleme
     const il = resolveIl(f.il);
@@ -645,7 +832,7 @@ export default async function handler(req, res) {
       il, il2, ilce: ilce || null, urunler, grup, urunListesi, cozulmeyenUrun,
       urunEtiket: grup ? norm(f.urun) : (f.urun || 'ürün'),
       yil, yilStart, yilEnd, intent: f.intent || 'uretim',
-      metrik: f.metrik || 'uretim', limit: f.limit || 5, yon: f.yon || 'artan'
+      metrik: f.metrik || 'uretim', limit: f.limit || 5, yon: f.yon || 'artan', ortualti: !!f.ortualti
     };
 
     // Çoklu karşılaştırmada en az 2 ürün çözümlenmeli
@@ -698,10 +885,22 @@ export default async function handler(req, res) {
     try { rows = queryAll(db, sql); }
     catch (e) { console.error('SQL hatası:', e); return res.status(400).json({ error: 'Sorgu çalıştırılamadı', detail: DEBUG ? e.message : undefined }); }
 
-    const answer = buildAnswer(p, rows);
+    if (p.intent === 'urun_top' && rows.length && rows[0].grup !== undefined) {
+      // Çeşitleri ürüne topla (domates = sofralık + salçalık), sonra sırala ve kes
+      const m = new Map();
+      for (const r of rows) {
+        const ad = r.grup === 'Örtüaltı' ? r.urun : aileAdi(r.grup, r.urun);
+        if (ARTIK.test(ad)) continue;
+        const o = m.get(ad) || { urun: kisaAd(ad), deger: 0, alan: 0, uretim: 0 };
+        o.deger += r.deger; o.alan += r.alan; o.uretim += r.uretim; m.set(ad, o);
+      }
+      const lim = p.limit && p.limit > 0 && p.limit <= 20 ? p.limit : 5;
+      rows = [...m.values()].sort((a, b) => b.deger - a.deger).slice(0, lim);
+    }
+    const answer = notEkle(buildAnswer(p, rows));
     const out = { success: true, answer, mode: 'veri', data: rows.slice(0, 10), totalRows: rows.length,
       processingTime: Date.now() - t0, debug: DEBUG ? { fields: f, sql, urunler } : null };
-    cSet(question, out);
+    cSet(question, out, baglamHam);
     res.status(200).json(out);
 
   } catch (e) {

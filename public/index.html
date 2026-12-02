@@ -116,6 +116,14 @@
             background: #f3f4f6;
         }
         
+        .baglam-cip {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #eef4ff; border: 1px solid #c7d7fe; color: #0B3D91;
+            border-radius: 12px; padding: 3px 4px 3px 10px; font-size: 12px; margin-bottom: 4px;
+        }
+        .baglam-cip[hidden] { display: none; }
+        .baglam-cip button { border: none; background: transparent; color: #0B3D91; cursor: pointer; font-size: 12px; padding: 0 4px; }
+
         .response-area {
             margin-top: 12px;
             padding-top: 12px;
@@ -226,20 +234,24 @@
             <div class="examples">
                 <div class="examples-label">Örnekler:</div>
                 <div class="example-chips">
-                    <span class="example-chip" onclick="askExample('Mersin sebze üretimi')">Mersin sebze</span>
-                    <span class="example-chip" onclick="askExample('Antalya domates')">Antalya domates</span>
-                    <span class="example-chip" onclick="askExample('İzmir ekim alanı')">İzmir alan</span>
-                    <span class="example-chip" onclick="askExample('En çok elma nerede')">En çok elma</span>
+                    <span class="example-chip" onclick="askExample('Mersin hangi ürünlerde Türkiye birincisi')">Mersin hangi ürünlerde birinci</span>
+                    <span class="example-chip" onclick="askExample('Mersin domates üretimi kaçıncı sırada')">Mersin domates kaçıncı</span>
+                    <span class="example-chip" onclick="askExample('Mersin keçi sayısında kaçıncı')">Mersin keçi kaçıncı</span>
+                    <span class="example-chip" onclick="askExample('Tarsus\'ta en çok üretilen ürünler')">Tarsus en çok üretilen</span>
+                    <span class="example-chip" onclick="askExample('Mersin ilçelerinde limon üretimi')">Mersin ilçelerinde limon</span>
+                    <span class="example-chip" onclick="askExample('En çok nergis üreten iller')">En çok nergis</span>
+                    <span class="example-chip" onclick="askExample('Adana Antalya domates karşılaştır')">Adana–Antalya domates</span>
+                    <span class="example-chip" onclick="askExample('Mersin limon son 10 yıl trend')">Mersin limon trendi</span>
                     <span class="example-chip" onclick="askExample('Konya buğday')">Konya buğday</span>
-                    <span class="example-chip" onclick="askExample('Bursa fındık')">Bursa fındık</span>
-                    <span class="example-chip" onclick="askExample('Tokat kiraz')">Tokat kiraz</span>
-                    <span class="example-chip" onclick="askExample('En çok mısır')">En çok mısır</span>
-                    <span class="example-chip" onclick="askExample('Adana Antalya domates karşılaştır')">Adana Antalya domates karşılaştır</span>
-                    <span class="example-chip" onclick="askExample('Mersin muz üretimi kaçıncı sırada')">Mersin muz üretimi kaçıncı sırada</span>
-                    <span class="example-chip" onclick="askExample('Mersin limon ve alan üretim')">Mersin limon alan ve üretim</span>                   
+                    <span class="example-chip" onclick="askExample('Domates yapraklarında sarı leke var ne yapmalıyım')">Domateste sarı leke</span>
                 </div>
             </div>
-            
+
+            <div id="baglamCip" class="baglam-cip" hidden>
+                📍 <span id="baglamMetin"></span> için soruluyor
+                <button type="button" id="baglamKaldir" title="Bağlamı kaldır">✕</button>
+            </div>
+
             <div id="responseArea" class="response-area">
                 <div id="responseBox" class="response-box"></div>
                 <div id="metaInfo" class="meta-info"></div>
@@ -299,7 +311,7 @@
                 const response = await fetch(API_URL, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ question })
+                    body: JSON.stringify({ question, baglam: baglam.il ? baglam : undefined })
                 });
 
                 let data = {};
@@ -361,6 +373,25 @@
         if (window.parent !== window) {
             document.getElementById('tarımWidget').classList.add('embed-mode');
         }
+
+        // Dashboard bağlamı: gömüldüğü sayfa seçili il/ilçeyi gönderir; soruda il yoksa sunucu bunu kullanır
+        let baglam = { il: null, ilce: null };
+        const baglamCip = document.getElementById('baglamCip');
+        const baglamMetin = document.getElementById('baglamMetin');
+        function baglamGoster() {
+            baglamCip.hidden = !baglam.il;
+            baglamMetin.textContent = baglam.ilce ? baglam.ilce + ', ' + baglam.il : (baglam.il || '');
+        }
+        const kisa = (x) => (typeof x === 'string' && x.length <= 40 ? x : null);
+        window.addEventListener('message', function (e) {
+            if (e.source !== window.parent || !e.data || e.data.type !== 'tva-baglam') return;
+            baglam = { il: kisa(e.data.il), ilce: kisa(e.data.il) ? kisa(e.data.ilce) : null };
+            baglamGoster();
+        });
+        document.getElementById('baglamKaldir').addEventListener('click', function () {
+            baglam = { il: null, ilce: null }; baglamGoster();
+        });
+        if (window.parent !== window) window.parent.postMessage({ type: 'tva-hazir' }, '*');
 
         questionInput.focus();
     </script>
