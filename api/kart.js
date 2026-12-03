@@ -16,7 +16,8 @@ const DB_FILE = 'tarimdb.sqlite';
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
 const MAX_TOKENS = 4096;          // yorum kısa ama model düşünmesi de bu sınırdan yer; temperature verilmiyor
 const URUN_SAYISI = 12;           // sinyal tablosundaki en büyük ürün sayısı (birincilikler ayrıca eklenir)
-const PENCERE = 5;                // trend penceresi: son 5 yıllık değişim (6 yıl)
+const PENCERE = 5;
+const YORUM_SURUM = 'v2';         // sinyal kuralları ya da prompt değişince artır                // trend penceresi: son 5 yıllık değişim (6 yıl)
 const ALLOWED_ORIGINS = [
   'https://tarim.emomonsdijital.com',
   'https://tarimprojesi.vercel.app',
@@ -27,7 +28,8 @@ const ALLOWED_ORIGINS = [
 export const KURALLAR = [
   { kod: 'kirmizi', isaret: '🔴', ad: 'Sürekli düşüş', tanim: 'Son 5 yıllık değişimin en az 4\'ü düşüş ve son yıl, 5 yıl öncesinin en az %10 altında.' },
   { kod: 'yesil',   isaret: '🟢', ad: 'Sürekli artış', tanim: 'Son 5 yıllık değişimin en az 4\'ü artış ve son yıl, 5 yıl öncesinin en az %10 üstünde.' },
-  { kod: 'sari',    isaret: '🟡', ad: 'Son yıl düşüşü', tanim: 'Sürekli düşüş yok ama son yıl bir önceki yıla göre en az %10 düşüş var (tek yıllık, izlenmeli).' },
+  { kod: 'turuncu', isaret: '🟠', ad: 'Gerileme', tanim: 'Sürekli düşüş şartı tutmuyor ama son yıl, 5 yıl öncesinin en az %20 altında (tek yıllık değil, dönemsel kayıp).' },
+  { kod: 'sari',    isaret: '🟡', ad: 'Son yıl düşüşü', tanim: 'Sürekli düşüş ya da gerileme yok ama son yıl bir önceki yıla göre en az %10 düşüş var (tek yıllık).' },
   { kod: 'dalgali', isaret: '🟡', ad: 'Dalgalı', tanim: 'Belirgin yön yok; son 6 yılda üretim ortalamanın etrafında %20\'den fazla oynuyor (değişkenlik katsayısı ≥ %20).' },
   { kod: 'notr',    isaret: '⚪', ad: 'Belirgin eğilim yok', tanim: 'Yukarıdakilerin hiçbiri değil.' }
 ];
@@ -76,6 +78,7 @@ export function sinyalHesapla(seriMap, Y) {
   let kod;
   if (dus >= 4 && deg5 <= -0.10) kod = 'kirmizi';
   else if (art >= 4 && deg5 >= 0.10) kod = 'yesil';
+  else if (deg5 <= -0.20) kod = 'turuncu';   // 5 yılda büyük kayıp, ama 4/5 düşüş şartı tutmuyor
   else if (sonYil <= -0.10) kod = 'sari';
   else if (cv >= 0.20) kod = 'dalgali';
   else kod = 'notr';
@@ -87,12 +90,33 @@ export function sinyalHesapla(seriMap, Y) {
   let aciklama;
   if (kod === 'kirmizi') aciklama = `Son ${PENCERE} yılda ${dus} kez düştü; ${bes}.`;
   else if (kod === 'yesil') aciklama = `Son ${PENCERE} yılda ${art} kez arttı; ${bes}.`;
+  else if (kod === 'turuncu') aciklama = `${bes[0].toUpperCase() + bes.slice(1)}; son ${PENCERE} yılda ${dus} kez düştü.` + (sonYil <= -0.10 ? ` Son yıl da ${yuzdeTr(sonYil)} düştü.` : '');
   else if (kod === 'sari') aciklama = `Son yıl ${yuzdeTr(sonYil)} düştü; öncesinde sürekli düşüş yok (son ${PENCERE} yılda ${dus} kez düşüş). ${bes[0].toUpperCase() + bes.slice(1)}.`;
   else if (kod === 'dalgali') aciklama = `Yıldan yıla dalgalı (değişkenlik ${yuzdeTr(cv)}); ${bes}.`;
   else aciklama = `Belirgin yön yok; ${bes}, son yıl ${Math.abs(sonYil) < 0.005 ? 'yaklaşık aynı' : (sonYil < 0 ? 'eksi ' : 'artı ') + yuzdeTr(sonYil)}.`;
   if (tepeYil && tepeYil !== Y && tepeYil >= Y - PENCERE) aciklama += ` En yüksek yıl: ${tepeYil}.`;
 
   return { kod, yillar, seri: v, dus, art, deg5, sonYil, cv, aciklama, tepeYil };
+}
+
+// İlin değişimini aynı ürünün Türkiye geneli değişimiyle karşılaştırır (neden tahmini yapmaz; yalnızca yön)
+export function trKarsilastir(sg, trMap, Y) {
+  if (!trMap) return null;
+  const t = (y) => trMap.get(y) || 0, Y0 = Y - PENCERE;
+  const trSon = t(Y - 1) > 0 ? (t(Y) - t(Y - 1)) / t(Y - 1) : null;
+  const trDeg5 = t(Y0) > 0 ? (t(Y) - t(Y0)) / t(Y0) : null;
+  if (trSon == null || trDeg5 == null) return null;
+  const isr = (x) => (Math.abs(x) < 0.005 ? 'yaklaşık aynı' : (x < 0 ? 'eksi ' : 'artı ') + yuzdeTr(x));
+  let yon = null, not;
+  if (sg.sonYil != null && sg.sonYil <= -0.10) {            // ilde son yıl düşüşü var
+    if (trSon <= -0.10) { yon = 'ayni'; not = `Türkiye genelinde de son yıl düşüş var (${isr(trSon)}).`; }
+    else if (trSon > -0.05) { yon = 'ozgu'; not = `Türkiye genelinde son yıl belirgin düşüş yok (${isr(trSon)}); düşüş ile özgü.`; }
+    else not = `Türkiye geneli son yıl ${isr(trSon)}.`;
+  } else if (sg.deg5 != null && sg.deg5 <= -0.20) {          // ilde 5 yıllık kayıp var
+    if (trDeg5 <= -0.10) { yon = 'ayni'; not = `Türkiye geneli de ${Y0} yılından bu yana geriledi (${isr(trDeg5)}).`; }
+    else { yon = 'ozgu'; not = `Türkiye geneli ${Y0} yılından bu yana gerilemedi (${isr(trDeg5)}); kayıp ile özgü.`; }
+  } else not = `Türkiye geneli: son yıl ${isr(trSon)}, ${Y0} yılına göre ${isr(trDeg5)}.`;
+  return { sonYil: trSon, deg5: trDeg5, yon, not };
 }
 
 /** ===================== KART VERİSİ (tamamen kodla) ===================== **/
@@ -159,6 +183,16 @@ export function kartVerisi(db, il) {
     const m = urunSeri.get(k); m.set(r.y, (m.get(r.y) || 0) + (r.d || 0));
   }
 
+  // 4b) Türkiye geneli aile serileri (pencere yılları): ilin değişimi Türkiye'den ayrışıyor mu?
+  const trSeri = new Map(), trTop = new Map();
+  for (const r of queryAll(db, `SELECT "Yıl" y, "Ürün Grubu" g, "Ürün" u, SUM("Üretim") d FROM kds WHERE "Yıl">=? GROUP BY 1,2,3`, [Y0])) {
+    if (PAMUK_TUREV.has(r.u)) continue;
+    trTop.set(r.y, (trTop.get(r.y) || 0) + (r.d || 0));
+    const k = grupAdi(r.g) + '|' + aileAdi(r.g, r.u);
+    if (!trSeri.has(k)) trSeri.set(k, new Map());
+    const m = trSeri.get(k); m.set(r.y, (m.get(r.y) || 0) + (r.d || 0));
+  }
+
   // 5) Sinyal tablosu: Y'de en büyük URUN_SAYISI ürün + ton bazlı Türkiye birincisi ürünler
   const anahtarlar = [...urunSeri.entries()].filter(([, m]) => (m.get(Y) || 0) > 0)
     .sort((a, b) => b[1].get(Y) - a[1].get(Y)).slice(0, URUN_SAYISI).map(([k]) => k);
@@ -170,14 +204,15 @@ export function kartVerisi(db, il) {
     const [grup, ad] = k.split('|');
     const o = aileler.get(k);
     const sp = o ? siraPay(o) : { deger: urunSeri.get(k).get(Y) || 0, pay: 0, sira: null, tr: 0 };
-    return { ad: kisaAd(ad), grup, uretim: sp.deger, pay: sp.pay, sira: sp.sira, sinyal: sinyalHesapla(urunSeri.get(k), Y) };
+    const sinyal = sinyalHesapla(urunSeri.get(k), Y);
+    return { ad: kisaAd(ad), grup, uretim: sp.deger, pay: sp.pay, sira: sp.sira, sinyal, tr: trKarsilastir(sinyal, trSeri.get(k), Y) };
   });
-  const SO = { kirmizi: 0, sari: 1, dalgali: 2, yesil: 3, notr: 4 };
+  const SO = { kirmizi: 0, turuncu: 1, sari: 2, dalgali: 3, yesil: 4, notr: 5 };
   urunler.sort((a, b) => SO[a.sinyal.kod] - SO[b.sinyal.kod] || b.uretim - a.uretim);
 
   return {
     il, yil: Y, pencere: [Y0, Y],
-    toplam: { ...toplam, sinyal: sinyalHesapla(topSeri, Y), seri: Object.fromEntries(topSeri) },
+    toplam: (() => { const sg = sinyalHesapla(topSeri, Y); return { ...toplam, sinyal: sg, seri: Object.fromEntries(topSeri), tr: trKarsilastir(sg, trTop, Y) }; })(),
     alan: { sinyal: sinyalHesapla(alanSeri, Y), not: 'Ekim/dikim alanı, çift ekim dahil' },
     gruplar, dereceler, urunler,
     kurallar: KURALLAR,
@@ -202,10 +237,10 @@ function ozetMaddeler(k) {
   if (iki.length) L.push(`Türkiye ikincisi: ${iki.join(', ')}.`);
   if (uc.length) L.push(`Türkiye üçüncüsü: ${uc.join(', ')}.`);
   for (const g of k.gruplar) L.push(`${g.grup}: Türkiye sırası ${g.sira}.`);
-  L.push(`Toplam bitkisel üretim Türkiye sırası ${k.toplam.sira}. Toplam üretim sinyali: ${sk(k.toplam.sinyal)} — ${k.toplam.sinyal.aciklama}`);
+  L.push(`Toplam bitkisel üretim Türkiye sırası ${k.toplam.sira}. Toplam üretim sinyali: ${sk(k.toplam.sinyal)} — ${k.toplam.sinyal.aciklama}${k.toplam.tr ? ' ' + k.toplam.tr.not : ''}`);
   L.push(`Toplam ekim alanı sinyali: ${sk(k.alan.sinyal)} — ${k.alan.sinyal.aciklama}`);
   L.push('Ürün sinyalleri:');
-  for (const u of k.urunler) L.push(`- ${u.ad} (${u.grup}${u.sira ? ', Türkiye ' + u.sira + '.' : ''}): ${sk(u.sinyal)} — ${u.sinyal.aciklama}`);
+  for (const u of k.urunler) L.push(`- ${u.ad} (${u.grup}${u.sira ? ', Türkiye ' + u.sira + '.' : ''}): ${sk(u.sinyal)} — ${u.sinyal.aciklama}${u.tr ? ' ' + u.tr.not : ''}`);
   return L.join('\n');
 }
 
@@ -214,11 +249,17 @@ const YORUM_SYS = `Sen bir il tarım müdürlüğü için brifing notu yazan tar
 KESİN KURALLAR:
 - Hiç rakam yazma (yüzde, ton, sıra numarası dahil). Yalnızca yıl yazabilirsin. Sıra için "birinci", "ikinci" gibi kelime kullan. Rakamlar kartta zaten gösteriliyor.
 - Yalnızca verilen maddelere dayan. Yeni gösterge, senaryo, tahmin, güven oranı üretme.
-- "Sürekli düşüş" ifadesini ve "yapısal" kelimesini yalnızca 🔴 işaretli kalemler için kullan. 🟡 "Son yıl düşüşü" tek yıllıktır, kriz gibi anlatma; "izlenmeli" de.
+- "Sürekli düşüş" ifadesini ve "yapısal" kelimesini yalnızca 🔴 işaretli kalemler için kullan.
+- 🟠 "Gerileme" dönemsel bir kayıptır: "tek yıllık" deme, "sürekli" ya da "yapısal" da deme.
+- 🟡 "Son yıl düşüşü" tek yıllıktır, kriz gibi anlatma.
+- Açıklamada "En yüksek yıl" son yıldan farklıysa o ürün için "istikrarlı" ya da "kesintisiz artış" deme.
+- Türkiye karşılaştırması: Türkiye geneli de aynı yönde düştüyse bunu söyle ve sorunun ile özgü olmadığını belirt. "İle özgü" denen düşüşte il düzeyinde sahada teyit öner. İki durumda da neden tahmin etme.
 - Veride olmayan neden yazma (iklim, don, su, pazar, göç vb. diye tahmin yürütme). Nedeni bilinmeyen düşüş için "nedeninin sahada teyit edilmesi" öner.
 - Kurum, program, proje adı uydurma. "Bakanlık", "İl Müdürlüğü", "kalkınma ajansı", "üretici birlikleri" gibi genel ifadeler kullan.
 - Türkiye birincisi olunan ürünleri güçlü yön olarak öne çıkar.
-- Sade, resmi ama akıcı Türkçe. Her öneri 1–2 cümle ve hangi ürün/sinyale dayandığı belli olsun.
+- Sade, resmi ama akıcı Türkçe. Her öneri 1–2 cümle.
+- Her öneri en az bir ürün adı ve somut bir eylem içersin: kimin, neyi yapacağı belli olsun (ör. ilçe bazında üretici görüşmesi ve alan tespiti, sözleşmeli üretim, işleme ya da depolama kapasitesi, sertifikalı fide/fidan, pazar ve ihracat bağlantısı, destek kriterlerinin gözden geçirilmesi).
+- İçi boş kalıpları kullanma: "değerlendirilebilir", "önem arz etmektedir", "ortak değerlendirme yapılabilir", "takip edilmelidir", "dikkat edilmelidir". "İzlenmeli" diyeceksen nasıl ve hangi veriyle izleneceğini yaz.
 
 ÇIKTI BİÇİMİ (başka hiçbir şey yazma, Markdown kullanma):
 [GENEL]
@@ -350,7 +391,7 @@ export default async function handler(req, res) {
     const kart = kartVerisi(db, il);
     if (!(req.body && req.body.yorum)) return res.status(200).json({ success: true, kart });
 
-    const ck = il + '|' + kart.yil;
+    const ck = il + '|' + kart.yil + '|' + YORUM_SURUM;   // kural/prompt değişince eski yorumlar kullanılmaz
     const c = yorumCache.get(ck);
     const onbellek = c && Date.now() - c.t < TTL ? c.y : null;
 
