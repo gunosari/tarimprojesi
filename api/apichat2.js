@@ -8,7 +8,7 @@ import initSqlJs from 'sql.js';
 import Anthropic from '@anthropic-ai/sdk';
 
 /** ======= CONFIG ======= */
-const DB_FILE = 'kds_vt.db';
+const DB_FILE = 'tarimdb.sqlite';   // dashboard ve asistanla aynı, düzeltilmiş veri (2018 kayması ve 2019 boşluklu adlar yok)
 const MODEL = 'claude-haiku-4-5-20251001';
 const MAX_TOKENS = 9000;   // 12.000+ karakterlik kart ~5.900 token; 6000 sınıra dayanıyordu
 // Sadece bu kaynaklar API'yi çağırabilir — '*' kaldırıldı, Claude maliyeti kötüye kullanıma kapalı
