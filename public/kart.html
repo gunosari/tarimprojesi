@@ -112,11 +112,14 @@
     const d1 = k.dereceler.filter(d => d.sira === 1), d2 = k.dereceler.filter(d => d.sira === 2), d3 = k.dereceler.filter(d => d.sira === 3);
     const cip = (d) => `<span class="cip" title="${esc(d.grup)} · ${sayi(d.deger)} ${birim(d.birim)} · Türkiye payı ${pay(d.pay)}">${esc(d.ad)} <small>${pay(d.pay)}</small></span>`;
     const adlar = (a) => a.map(d => esc(d.ad)).join(', ') || '—';
+    // Dashboard ve brifingle aynı: bitkisel ürün sayısı ayrı, hayvancılık ayrı yazılır
+    const baslikSay = (a) => { const b = a.filter(d => d.birim !== 'baş').length, h = a.length - b;
+      return h ? `${b} bitkisel + ${h} hayvancılık` : String(b); };
     const ts = Object.entries(k.toplam.seri).sort((a, b) => a[0] - b[0]);
 
     document.getElementById('icerik').innerHTML = `
     <div class="kart">
-      <h2>🏆 Türkiye birincisi olduğu ürünler (${d1.length})</h2>
+      <h2>🏆 Türkiye birincisi olduğu ürünler (${baslikSay(d1)})</h2>
       <div class="cipler">${d1.map(cip).join('') || '<span class="not">Bu yıl birincilik yok.</span>'}</div>
       <div class="not"><b>Türkiye ikincisi:</b> ${adlar(d2)}<br><b>Türkiye üçüncüsü:</b> ${adlar(d3)}</div>
     </div>
@@ -126,7 +129,7 @@
       <div class="tablo"><table>
         <thead><tr><th>Grup</th><th class="n">İl üretimi (ton)</th><th class="n">Türkiye (ton)</th><th class="n">Türkiye payı</th><th class="n">Türkiye sırası</th></tr></thead>
         <tbody>${k.gruplar.map(g => `<tr><td>${esc(g.grup)}</td><td class="n">${sayi(g.deger)}</td><td class="n">${sayi(g.tr)}</td><td class="n">${pay(g.pay)}</td><td class="n">${g.sira}.</td></tr>`).join('')}
-        <tr><td><b>Toplam bitkisel</b></td><td class="n"><b>${sayi(k.toplam.deger)}</b></td><td class="n">${sayi(k.toplam.tr)}</td><td class="n">${pay(k.toplam.pay)}</td><td class="n"><b>${k.toplam.sira}.</b></td></tr></tbody>
+        <tr><td><b>Toplam bitkisel</b></td><td class="n"><b>${sayi(k.toplam.deger)}</b></td><td class="n">${sayi(k.toplam.trToplam)}</td><td class="n">${pay(k.toplam.pay)}</td><td class="n"><b>${k.toplam.sira}.</b></td></tr></tbody>
       </table></div>
       <p class="not">Çeşitler birleştirilerek hesaplanır (domates = sofralık + salçalık vb.). Örtüaltı, meyve ve sebzenin içindedir, ayrıca sayılmaz.</p>
     </div>
