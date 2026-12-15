@@ -212,7 +212,7 @@ export function kartVerisi(db, il) {
 
   return {
     il, yil: Y, pencere: [Y0, Y],
-    toplam: (() => { const sg = sinyalHesapla(topSeri, Y); return { ...toplam, sinyal: sg, seri: Object.fromEntries(topSeri), tr: trKarsilastir(sg, trTop, Y) }; })(),
+    toplam: (() => { const sg = sinyalHesapla(topSeri, Y); return { ...toplam, trToplam: toplam.tr, sinyal: sg, seri: Object.fromEntries(topSeri), tr: trKarsilastir(sg, trTop, Y) }; })(),
     alan: { sinyal: sinyalHesapla(alanSeri, Y), not: 'Ekim/dikim alanı, çift ekim dahil' },
     gruplar, dereceler, urunler,
     kurallar: KURALLAR,
